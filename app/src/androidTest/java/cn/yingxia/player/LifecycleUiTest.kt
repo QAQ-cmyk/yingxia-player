@@ -17,6 +17,63 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class LifecycleUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @Test fun libraryStartsWithSearchAndImportOnOneLine() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ui.onNodeWithTag("nav-0").assertIsDisplayed()
+        val search = ui.onNodeWithTag("library-search").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val add = ui.onNodeWithTag("library-import").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Import and search must share the same row", kotlin.math.abs(search.center.y - add.center.y) <= 1f)
+        assertTrue("Search and import must not overlap", search.right <= add.left || add.right <= search.left)
+        ui.onNodeWithText(context.getString(R.string.app_name)).assertDoesNotExist()
+        ui.onNodeWithTag("library-search").performTextInput("pjh")
+        ui.onNodeWithTag("library-search").assertTextContains("pjh")
+        ui.onNodeWithContentDescription(context.getString(R.string.search_clear)).performClick()
+        ui.onNodeWithTag("library-search").assertTextContains("")
+    }
+
+    @Test fun unwatchedFilterAndJumpPanelPreservePauseAndPrivacy() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val context = instrument.targetContext
+        val graph = (context.applicationContext as YingXiaApplication).graph
+        val file = File(context.filesDir, "test-media/jump-${java.util.UUID.randomUUID()}.mp4").apply { parentFile!!.mkdirs() }
+        instrument.context.assets.open("fixture.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixture-provider", file)
+        val video = graph.repository.importVideo(uri.toString())
+        val card = "video-${video.id.value}"
+        try {
+            ui.onNodeWithTag("nav-0").performClick()
+            ui.onNodeWithTag("filter-pill-5").performScrollTo().performClick()
+            ui.onNodeWithTag("video-grid").performScrollToNode(hasTestTag(card))
+            ui.onNodeWithTag(card).assertIsDisplayed()
+            graph.player.execute(PlayerCommand.Open(video.id, listOf(video.id), 0, false)).getOrThrow()
+            ui.waitUntil(15000) { graph.player.state.value.isPlaying }
+            graph.player.execute(PlayerCommand.Pause)
+            ui.onNodeWithTag("time-button").performClick()
+            ui.onNodeWithTag("jump-input").performTextInput("00:75")
+            ui.onNodeWithTag("jump-confirm").assertIsNotEnabled()
+            ui.onNodeWithTag("jump-input").performTextReplacement("0:04")
+            ui.onNodeWithTag("jump-confirm").performScrollTo().performClick()
+            ui.waitUntil(5000) { graph.player.state.value.positionMs == 4000L }
+            ui.onNodeWithTag("time-button").performClick()
+            ui.onNodeWithTag("jump-back").performClick()
+            ui.waitUntil(5000) { graph.player.state.value.positionMs == 0L }
+            ui.onNodeWithTag("time-button").performClick()
+            ui.onNodeWithTag("jump-forward").performClick()
+            ui.waitUntil(5000) { graph.player.state.value.positionMs == 10000L }
+            assertFalse(graph.player.state.value.isPlaying)
+            graph.player.execute(PlayerCommand.Close)
+            assertEquals(0L, graph.repository.get(video.id)!!.lastPlayedAt)
+            ui.onNodeWithTag("video-grid").performScrollToNode(hasTestTag(card))
+            graph.repository.saveProgress(video.id, 0)
+            ui.waitUntil(5000) { ui.onAllNodesWithTag(card).fetchSemanticsNodes().isEmpty() }
+        } finally {
+            graph.player.execute(PlayerCommand.Close)
+            graph.repository.forgetEncryptedSource(video)
+            file.delete()
+        }
+        Unit
+    }
+
     @Test fun openWithoutHistoryFromCardMenuAndLongPress() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext
@@ -29,7 +86,7 @@ class LifecycleUiTest {
             graph.repository.setFavorite(setOf(video.id), true)
             for (longPress in listOf(false, true)) {
                 ui.onNodeWithTag("nav-0").performClick()
-                ui.onNodeWithText(context.getString(R.string.filter_favorites)).performClick()
+                ui.onNodeWithText(context.getString(R.string.filter_favorites)).performScrollTo().performClick()
                 val cardTag = "video-${video.id.value}"
                 ui.onNodeWithTag("video-grid").performScrollToNode(hasTestTag(cardTag))
                 if (longPress) {

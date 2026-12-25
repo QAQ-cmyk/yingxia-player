@@ -18,6 +18,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -82,7 +86,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
     val fullscreen = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var controls by rememberSaveable { mutableStateOf(true) }
     var locked by rememberSaveable { mutableStateOf(false) }
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable(state.video?.id?.value) { mutableStateOf<String?>(null) }
     var activeSegment by rememberSaveable { mutableIntStateOf(0) } // 0 = Queue, 1 = Bookmarks
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
@@ -102,7 +106,9 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
     var guardDismissed by remember(video.id) { mutableStateOf(false) }
     val shielded = locked || (settings.touchGuard && state.isPlaying && !guardDismissed)
     val shared = video.source == "share"
-    val current = remember(shared, video, videos) { if (shared) video else videos.firstOrNull { it.id == video.id } ?: video }
+    // Keep playback order without rescanning the entire library for each queue entry.
+    val byId = remember(shared, videos) { if (shared) emptyMap() else videos.associateBy { it.id } }
+    val current = byId[video.id] ?: video
     val videoBookmarks = remember(allBookmarks, video.id, shared) {
         if (shared) emptyList() else allBookmarks.filter { it.videoId == video.id }.sortedBy { it.positionMs }
     }
@@ -257,8 +263,8 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                         )
                         if (!state.recordHistory) Icon(Icons.Outlined.VisibilityOff, stringResource(R.string.action_watch_without_history), tint = Color.White, modifier = Modifier.padding(end = 4.dp).size(17.dp))
                         if (fullscreen && state.queue.size > 1) {
-                            PlayerIcon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), { playRelative(-1) }, size = 20, compact = true)
-                            PlayerIcon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), { playRelative(1) }, size = 20, compact = true)
+                            PlayerIcon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), { playRelative(-1) }, size = 20)
+                            PlayerIcon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), { playRelative(1) }, size = 20)
                         }
                         Surface(
                             onClick = { sheet = "speed" },
@@ -286,22 +292,27 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                             .padding(start = 4.dp, end = 6.dp, top = 12.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PlayerIcon(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, stringResource(if (state.isPlaying) R.string.player_pause else R.string.player_play), { vm.command(PlayerCommand.Toggle); controls = true }, size = 24, compact = true)
-                        AndroidView(factory = { CommitSeekBar(it) }, modifier = Modifier.weight(1f).height(32.dp).testTag("seek-bar"), update = {
-                            it.durationMs = state.durationMs
-                            if (!it.tracking) it.progress = if (state.durationMs > 0) (state.positionMs * it.max / state.durationMs).toInt() else 0
-                            it.commit = { target -> vm.command(PlayerCommand.Seek(target)); controls = true }
-                            it.preview = { value -> preview = value }
-                        })
-                        Text(
-                            "${durationText(state.positionMs)}/${durationText(state.durationMs)}",
-                            color = Color.White.copy(alpha = .92f),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 4.dp, end = 2.dp),
-                        )
-                        PlayerIcon(if (fullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen, stringResource(if (fullscreen) R.string.player_exit_fullscreen else R.string.player_fullscreen), toggleFull, size = 21, compact = true)
+                        PlayerIcon(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, stringResource(if (state.isPlaying) R.string.player_pause else R.string.player_play), { vm.command(PlayerCommand.Toggle); controls = true }, size = 24)
+                        key(video.id) {
+                            AndroidView(factory = { CommitSeekBar(it) }, modifier = Modifier.weight(1f).height(48.dp).testTag("seek-bar"), update = {
+                                it.durationMs = state.durationMs
+                                if (!it.tracking) it.progress = if (state.durationMs > 0) (state.positionMs * it.max / state.durationMs).toInt() else 0
+                                it.commit = { target -> vm.command(PlayerCommand.Seek(target)); controls = true }
+                                it.preview = { value -> preview = value }
+                            })
+                        }
+                        Box(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = state.durationMs > 0, onClickLabel = stringResource(R.string.player_jump_time)) { sheet = "jump" }
+                                .testTag("time-button").heightIn(min = 48.dp).widthIn(max = 144.dp).padding(horizontal = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                listOf(durationText(state.positionMs), durationText(state.durationMs)).joinToString(" / "),
+                                color = Color.White, fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center,
+                            )
+                        }
+                        PlayerIcon(if (fullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen, stringResource(if (fullscreen) R.string.player_exit_fullscreen else R.string.player_fullscreen), toggleFull, size = 21)
                     }
                 }
                 if (fullscreen || settings.touchGuard || locked) Column(Modifier.align(Alignment.CenterStart).padding(start = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -342,8 +353,8 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
             }
 
             if (!fullscreen) {
-                val queue = remember(shared, video, state.queue, videos) {
-                    if (shared) listOf(video) else state.queue.mapNotNull { id -> videos.firstOrNull { it.id == id } }
+                val queue = remember(shared, video, state.queue, byId) {
+                    if (shared) listOf(video) else state.queue.mapNotNull(byId::get)
                 }
                 val untitledBookmark = stringResource(R.string.bookmark_untitled)
 
@@ -352,75 +363,82 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f).navigationBarsPadding(),
                 ) {
-                    // 1. Compact Header + Single-Row Minimalist Action Capsules
                     item(key = "player-meta-capsules", contentType = "header") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     current.displayTitle(),
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (!shared) {
-                                    IconButton(onClick = { renameText = current.displayTitle(); renaming = true }, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = { renameText = current.displayTitle(); renaming = true }, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Outlined.Edit, stringResource(R.string.action_rename), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
                                     }
                                 }
                             }
                             val encryptedLabel = stringResource(R.string.player_encrypted_video_label)
                             val noHistoryLabel = stringResource(R.string.action_watch_without_history)
-                            val meta = buildString {
-                                append(if (vm.privateSession) encryptedLabel else video.folder)
-                                if (!state.recordHistory) append(" · $noHistoryLabel")
-                                append(" · ")
-                                append(fileSize(video.sizeBytes))
-                                if (video.width > 0 && video.height > 0) append(" · ${video.width}×${video.height}")
-                            }
+                            val meta = listOfNotNull(
+                                if (vm.privateSession) encryptedLabel else video.folderLabel().takeIf { it.isNotBlank() },
+                                noHistoryLabel.takeUnless { state.recordHistory },
+                                fileSize(video.sizeBytes),
+                                if (video.width > 0 && video.height > 0) "${video.width}×${video.height}" else null,
+                            ).joinToString(" · ")
                             Text(meta, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!shared) {
-                                    ActionCapsule(
-                                        icon = if (current.favorite) Icons.Filled.FilledFavorite else Icons.Outlined.FavoriteBorder,
-                                        label = stringResource(if (current.favorite) R.string.player_favorited else R.string.action_favorite),
-                                        active = current.favorite,
-                                        onClick = { vm.favorite(setOf(video.id), !current.favorite) },
+                            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                val minCell = if (LocalConfiguration.current.locales[0].language == "zh") 60.dp else 80.dp
+                                val cell = minCell * LocalDensity.current.fontScale
+                                val columns = when {
+                                    !shared && maxWidth >= cell * 5 -> 5
+                                    maxWidth >= cell * 3 -> 3
+                                    else -> 2
+                                }
+                                val width = maxWidth / columns - 1.dp
+                                FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns, horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    if (!shared) {
+                                        QuickAction(
+                                            width = width,
+                                            icon = if (current.favorite) Icons.Filled.FilledFavorite else Icons.Outlined.FavoriteBorder,
+                                            label = stringResource(if (current.favorite) R.string.player_favorited else R.string.action_favorite),
+                                            active = current.favorite,
+                                            onClick = { vm.favorite(setOf(video.id), !current.favorite) },
+                                        )
+                                        QuickAction(
+                                            width = width,
+                                            icon = Icons.Outlined.BookmarkBorder,
+                                            label = stringResource(R.string.player_shortcut_bookmark),
+                                            active = videoBookmarks.isNotEmpty(),
+                                            onClick = { sheet = "bookmarks" },
+                                        )
+                                    }
+                                    QuickAction(
+                                        width = width,
+                                        icon = Icons.Outlined.Loop,
+                                        label = stringResource(if (state.loop != null) R.string.player_loop_chip else R.string.feature_loop_title),
+                                        active = state.loop != null,
+                                        onClick = { sheet = "loop" },
+                                    )
+                                    QuickAction(
+                                        width = width,
+                                        icon = Icons.Outlined.Tune,
+                                        label = stringResource(R.string.player_tools),
+                                        active = remaining > 0,
+                                        onClick = { sheet = "tools" },
+                                        modifier = Modifier.testTag("player-capsule-tools"),
+                                    )
+                                    QuickAction(
+                                        width = width,
+                                        icon = Icons.Outlined.Replay,
+                                        label = stringResource(R.string.player_restart),
+                                        active = false,
+                                        onClick = { vm.command(PlayerCommand.Seek(0)) },
                                     )
                                 }
-                                if (!shared) {
-                                    ActionCapsule(
-                                        icon = Icons.Outlined.BookmarkBorder,
-                                        label = stringResource(R.string.player_shortcut_bookmark),
-                                        active = videoBookmarks.isNotEmpty(),
-                                        onClick = { sheet = "bookmarks" },
-                                    )
-                                }
-                                ActionCapsule(
-                                    icon = Icons.Outlined.Loop,
-                                    label = stringResource(if (state.loop != null) R.string.player_loop_chip else R.string.feature_loop_title),
-                                    active = state.loop != null,
-                                    onClick = { sheet = "loop" },
-                                )
-                                ActionCapsule(
-                                    icon = Icons.Outlined.Tune,
-                                    label = stringResource(R.string.player_tools),
-                                    active = remaining > 0,
-                                    onClick = { sheet = "tools" },
-                                    modifier = Modifier.testTag("player-capsule-tools"),
-                                )
-                                ActionCapsule(
-                                    icon = Icons.Outlined.Replay,
-                                    label = stringResource(R.string.player_restart),
-                                    active = false,
-                                    onClick = { vm.command(PlayerCommand.Seek(0)) },
-                                )
                             }
 
                             if (remaining > 0) {
@@ -434,7 +452,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                     }
 
                     // 2. Inline Bookmark Jump Pills (when current video has bookmarks)
-                    if (videoBookmarks.isNotEmpty()) {
+                    if (activeSegment == 0 && videoBookmarks.isNotEmpty()) {
                         item(key = "player-inline-bookmarks", contentType = "bookmarks-strip") {
                             Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -466,7 +484,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                     item(key = "player-segment-bar", contentType = "segment-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.8.dp)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                     Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         SegmentPill(
@@ -485,22 +503,23 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                                         }
                                     }
                                 }
-                                Spacer(Modifier.weight(1f))
-                                if (state.queue.size > 1) {
-                                    IconButton(onClick = { playRelative(-1) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (state.queue.size > 1) {
+                                        IconButton(onClick = { playRelative(-1) }, modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(onClick = { playRelative(1) }, modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
-                                    IconButton(onClick = { playRelative(1) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(
+                                        onClick = { vm.command(PlayerCommand.SetRepeat(RepeatMode.entries[(state.repeatMode.ordinal + 1) % 3])) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.heightIn(min = 32.dp),
+                                    ) {
+                                        Icon(if (state.repeatMode == RepeatMode.ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat, null, Modifier.size(15.dp))
+                                        Text(" ${stringResource(repeatLabelRes(state.repeatMode))}", fontSize = 12.sp)
                                     }
-                                }
-                                TextButton(
-                                    onClick = { vm.command(PlayerCommand.SetRepeat(RepeatMode.entries[(state.repeatMode.ordinal + 1) % 3])) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.heightIn(min = 32.dp),
-                                ) {
-                                    Icon(if (state.repeatMode == RepeatMode.ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat, null, Modifier.size(15.dp))
-                                    Text(" ${stringResource(repeatLabelRes(state.repeatMode))}", fontSize = 12.sp)
                                 }
                             }
                         }
@@ -601,6 +620,11 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
             }
             Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
                 when (sheet) {
+                    "jump" -> JumpToTimePanel(state) { target ->
+                        vm.command(PlayerCommand.Seek(target))
+                        sheet = null
+                        controls = true
+                    }
                     "speed" -> {
                         PanelTitle(stringResource(R.string.player_speed_title), stringResource(R.string.player_speed_desc))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -632,6 +656,15 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                     "tools" -> {
                         PanelTitle(stringResource(R.string.player_tools), stringResource(R.string.player_tools_desc))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { sheet = "jump" },
+                                enabled = state.durationMs > 0,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.player_jump_time))
+                            }
                             vm.tools.filter { it.feature.available(state) && (!shared || it.feature.id != "bookmarks") }.forEach { tool ->
                                 FilledTonalButton(
                                     onClick = { sheet = tool.feature.id },
@@ -695,28 +728,59 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
         }
 }
 
-@Composable private fun ActionCapsule(
+@Composable private fun JumpToTimePanel(state: PlaybackState, jump: (Long) -> Unit) {
+    var input by remember(state.video?.id) { mutableStateOf("") }
+    val target = PlaybackRules.parseTimestamp(input, state.durationMs)
+    val invalid = input.isNotBlank() && target == null
+    PanelTitle(stringResource(R.string.player_jump_time), stringResource(R.string.player_jump_help, durationText(state.durationMs)))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedButton(
+            onClick = { jump((state.positionMs - 10_000).coerceAtLeast(0)) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("jump-back"),
+            contentPadding = PaddingValues(8.dp),
+        ) { Text(stringResource(R.string.player_jump_back)) }
+        OutlinedButton(
+            onClick = { jump((state.positionMs + 10_000).coerceAtMost(state.durationMs)) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("jump-forward"),
+            contentPadding = PaddingValues(8.dp),
+        ) { Text(stringResource(R.string.player_jump_forward)) }
+    }
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = input,
+        onValueChange = { input = it },
+        modifier = Modifier.fillMaxWidth().testTag("jump-input"),
+        label = { Text(stringResource(R.string.player_jump_input)) },
+        placeholder = { Text(durationText(state.positionMs)) },
+        singleLine = true,
+        isError = invalid,
+        supportingText = { if (invalid) Text(stringResource(R.string.player_jump_invalid)) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { target?.let(jump) }),
+    )
+    Button(
+        onClick = { target?.let(jump) }, enabled = target != null,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("jump-confirm"),
+    ) { Text(stringResource(R.string.player_jump_confirm)) }
+}
+
+@Composable private fun QuickAction(
+    width: androidx.compose.ui.unit.Dp,
     icon: ImageVector,
     label: String,
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val contentTint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = CircleShape,
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier.width(width).heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Row(
-            Modifier.heightIn(min = 36.dp).padding(horizontal = 11.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(icon, null, tint = contentTint, modifier = Modifier.size(15.dp))
-            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = contentTint, maxLines = 1)
-        }
+        Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = tint, textAlign = TextAlign.Center)
     }
 }
 
@@ -758,10 +822,10 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
 
 private fun repeatLabelRes(mode: RepeatMode) = when (mode) { RepeatMode.SEQUENCE -> R.string.repeat_sequence; RepeatMode.ONE -> R.string.repeat_one; RepeatMode.ALL -> R.string.repeat_all }
 
-@Composable private fun PlayerIcon(icon: ImageVector, label: String, click: () -> Unit, modifier: Modifier = Modifier, size: Int = 24, filled: Boolean = false, compact: Boolean = false) {
+@Composable private fun PlayerIcon(icon: ImageVector, label: String, click: () -> Unit, modifier: Modifier = Modifier, size: Int = 24, filled: Boolean = false) {
     IconButton(
         onClick = click,
-        modifier = modifier.size(if (compact) 38.dp else 44.dp),
+        modifier = modifier.size(48.dp),
         colors = if (filled) IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = .45f)) else IconButtonDefaults.iconButtonColors(),
     ) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(size.dp))

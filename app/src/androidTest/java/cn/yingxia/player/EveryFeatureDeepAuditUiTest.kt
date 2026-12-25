@@ -176,7 +176,7 @@ class EveryFeatureDeepAuditUiTest {
 
             // 5c. Player Bookmarks: add untitled -> edit note -> delete via confirmation.
             ui.onNodeWithText(context.getString(R.string.player_shortcut_bookmark)).performScrollTo().performClick()
-            ui.onNodeWithText(context.getString(R.string.bookmark_add_at, ""), substring = true).performClick()
+            ui.onNode(addBookmarkButton(context)).performScrollTo().performClick()
             ui.waitUntil(5_000) {
                 ui.onAllNodesWithText(context.getString(R.string.bookmark_untitled)).fetchSemanticsNodes().isNotEmpty()
             }
@@ -471,7 +471,7 @@ class EveryFeatureDeepAuditUiTest {
             ui.onNode(hasAnyAncestor(hasTestTag("vault-screen")) and hasText(context.getString(R.string.player_shortcut_bookmark))).performClick()
             val secretNote = "VaultMark-$tag"
             ui.onNodeWithText(context.getString(R.string.bookmark_note_optional)).performTextInput(secretNote)
-            ui.onNodeWithText(context.getString(R.string.bookmark_add_at, ""), substring = true).performClick()
+            ui.onNode(addBookmarkButton(context)).performScrollTo().performClick()
             ui.waitUntil(5_000) { ui.onAllNodesWithText(secretNote).fetchSemanticsNodes().isNotEmpty() }
             dismissSheet(context.getString(R.string.bookmark_note_optional))
 
@@ -540,7 +540,7 @@ class EveryFeatureDeepAuditUiTest {
             val dup1Uri = insertMedia("PruneDup1_$tag.mp4")
             val dup2Uri = insertMedia("PruneDup2_$tag.mp4")
             val v1 = graph.repository.importVideo(dup1Uri.toString())
-            graph.repository.importVideo(dup2Uri.toString())
+            val v2 = graph.repository.importVideo(dup2Uri.toString())
             graph.repository.refresh()
 
             // 1. JSON Backup export -> mutate -> restore round-trip (off-main-thread Dispatchers.IO).
@@ -573,25 +573,36 @@ class EveryFeatureDeepAuditUiTest {
             // 2. Library Check -> detect duplicate pair -> verify reactive pruning on hide/vault-removal (Bug 22) and delete (Bug 15)!
             ui.onNodeWithTag("nav-2").performClick()
             ui.onNodeWithText(context.getString(R.string.title_scan)).performClick()
-            ui.onNodeWithTag("scan-start").performClick()
-            ui.waitUntil(30_000) {
-                ui.onAllNodesWithText("PruneDup2_$tag", substring = true).fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText(context.getString(R.string.scan_restart)).fetchSemanticsNodes().isNotEmpty()
+            val scan = ui.runOnIdle {
+                androidx.lifecycle.ViewModelProvider(ui.activity, AppViewModel.Factory(graph))[AppViewModel::class.java]
+                    .libraryScan
             }
-            // Hiding v1 removes it from visible videos -> scan duplicate group must prune immediately!
+            val duplicate = hasText("PruneDup2_$tag", substring = true)
+            val results = ui.onNode(hasScrollAction())
+            fun scanAndFindPair() {
+                results.performScrollToIndex(0)
+                ui.onNodeWithTag("scan-start").performClick()
+                ui.waitUntil(30_000) { scan.value.completed }
+                assertTrue("Expected a duplicate pair", scan.value.duplicates.any { group ->
+                    group.map { it.id }.toSet() == setOf(v1.id, v2.id)
+                })
+                results.performScrollToNode(duplicate)
+                ui.onNode(duplicate).assertIsDisplayed()
+            }
+            fun assertPruned() {
+                ui.waitUntil(10_000) {
+                    scan.value.duplicates.none { group -> group.any { it.id == v1.id || it.id == v2.id } }
+                }
+                ui.onNode(duplicate).assertDoesNotExist()
+            }
+            scanAndFindPair()
             graph.repository.setHidden(setOf(v1.id), true)
-            ui.waitUntil(10_000) {
-                ui.onAllNodesWithText("PruneDup2_$tag", substring = true).fetchSemanticsNodes().isEmpty()
-            }
+            assertPruned()
             graph.repository.setHidden(setOf(v1.id), false)
-            ui.onNodeWithTag("scan-start").performClick()
-            ui.waitUntil(30_000) {
-                ui.onAllNodesWithText("PruneDup2_$tag", substring = true).fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText(context.getString(R.string.scan_restart)).fetchSemanticsNodes().isNotEmpty()
-            }
-            // Select PruneDup2's checkbox row and delete it through the real Android 14 delete confirmation dialog.
-            val dup2Checkbox = ui.onAllNodesWithContentDescription(context.getString(R.string.action_select)).onLast()
-            dup2Checkbox.performClick()
+            scanAndFindPair()
+            // Only select the checkbox in this run's generated row, even in a populated library.
+            ui.onNode(hasContentDescription(context.getString(R.string.action_select)) and
+                hasParent(hasAnyDescendant(duplicate))).performClick()
             val deleteSelectedText = context.getString(R.string.scan_delete_selected)
             ui.onNode(hasScrollAction()).performScrollToNode(hasText(deleteSelectedText))
             ui.onNodeWithText(deleteSelectedText).performClick()
@@ -605,9 +616,7 @@ class EveryFeatureDeepAuditUiTest {
             }
             ui.onNodeWithText(context.getString(R.string.action_got_it)).performClick()
             // Bug 15 regression assertion: deleted duplicate AND its now-singleton group must vanish from scan UI!
-            ui.waitUntil(10_000) {
-                ui.onAllNodesWithText("PruneDup2_$tag", substring = true).fetchSemanticsNodes().isEmpty()
-            }
+            assertPruned()
         } finally {
             runCatching { graph.settings.replacePlayback(cn.yingxia.player.core.UserSettings()) }
             createdUris.forEach { runCatching { resolver.delete(it, null, null) } }

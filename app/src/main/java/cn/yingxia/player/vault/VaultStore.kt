@@ -15,6 +15,7 @@ import cn.yingxia.player.core.VideoId
 import cn.yingxia.player.core.VideoItem
 import cn.yingxia.player.core.displayTitle
 import cn.yingxia.player.data.canonicalVideoUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -61,25 +62,56 @@ class VaultStore(private val context: Context, val directory: File = File(contex
     internal val biometric = VaultBiometric(context, directory, ::syncDirectory)
     private val config = File(directory, "keyset.bin")
     @Volatile var session: VaultSession? = null; private set
+    @Volatile internal var lockGeneration = 0L; private set
     val configured get() = config.isFile
     private val resolver get() = context.contentResolver
     internal fun str(id: Int, vararg args: Any) = AppLocale.str(context, id, *args)
 
-    fun setup(password: CharArray) {
+    fun setup(password: CharArray) = setup(password, lockGeneration)
+    internal fun setup(password: CharArray, generation: Long) {
         check(!configured) { str(R.string.vault_store_already_exists) }
         val (bytes, unlocked) = VaultCrypto.create(password)
-        try { VaultCrypto.atomicWrite(config, bytes); syncDirectory(); session = unlocked }
-        catch (e: Exception) { unlocked.close(); throw e }
+        installNew(generation, bytes, unlocked)
     }
-    fun unlock(password: CharArray) {
+
+    // Stage slow writes outside the lock. A lock invalidates both pending setup and backup restore.
+    internal fun installNew(generation: Long, bytes: ByteArray, unlocked: VaultSession) {
+        try {
+            Files.createDirectories(directory.toPath())
+            val staged = File.createTempFile("keyset-", ".tmp", directory)
+            try {
+                FileOutputStream(staged).use { it.write(bytes); it.fd.sync() }
+                synchronized(this) {
+                    requireCurrent(generation)
+                    check(!configured) { str(R.string.vault_store_already_exists) }
+                    Files.move(staged.toPath(), config.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                }
+                syncDirectory()
+            } finally { staged.delete() }
+            adoptUnlockedSession(generation, unlocked)
+        } catch (e: Exception) { unlocked.close(); throw e }
+    }
+    fun unlock(password: CharArray) = unlock(password, lockGeneration)
+    internal fun unlock(password: CharArray, generation: Long) {
         require(config.length() in 60..65536) { str(R.string.vault_store_config_damaged) }
         val unlocked = VaultCrypto.unlock(config.readBytes(), password)
-        session?.close(); session = unlocked
+        adoptUnlockedSession(generation, unlocked)
     }
-    fun lock() { session?.close(); session = null }
-    internal fun adoptUnlockedSession(unlocked: VaultSession) {
+    private fun requireCurrent(generation: Long) {
+        if (generation != lockGeneration) throw CancellationException("Vault was locked")
+    }
+    @Synchronized internal fun adoptUnlockedSession(generation: Long, unlocked: VaultSession) {
+        if (generation != lockGeneration) {
+            unlocked.close()
+            throw CancellationException("Vault was locked")
+        }
         session?.close()
         session = unlocked
+    }
+    @Synchronized fun lock() {
+        lockGeneration++
+        session?.close()
+        session = null
     }
     fun requireSession() = session?.also { it.requireOpen() } ?: error(str(R.string.vault_store_locked))
     private fun safeId(id: String) = UUID.fromString(id).toString().also { require(it == id) }

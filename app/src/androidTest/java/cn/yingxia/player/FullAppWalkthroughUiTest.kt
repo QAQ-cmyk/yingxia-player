@@ -114,7 +114,7 @@ class FullAppWalkthroughUiTest {
             // 4. Multi-select island: long press videoA -> More -> favorite -> exit selection.
             ui.onNodeWithTag("video-${videoA.id.value}").performTouchInput { longClick() }
             ui.onNodeWithContentDescription(context.getString(R.string.multi_action_more)).performClick()
-            ui.onNodeWithText(context.getString(R.string.action_favorite)).performClick()
+            ui.onNode(hasAnyAncestor(isPopup()) and hasText(context.getString(R.string.action_favorite))).performClick()
             ui.waitUntil(5_000) {
                 ui.onAllNodesWithContentDescription(context.getString(R.string.multi_action_more)).fetchSemanticsNodes().isEmpty()
             }
@@ -174,7 +174,7 @@ class FullAppWalkthroughUiTest {
             ui.onNodeWithText(context.getString(R.string.player_shortcut_bookmark)).performScrollTo().performClick()
             val markNote = "WalkMark-$tag"
             ui.onNodeWithText(context.getString(R.string.bookmark_note_optional)).performTextInput(markNote)
-            ui.onNodeWithText(context.getString(R.string.bookmark_add_at, ""), substring = true).performClick()
+            ui.onNode(addBookmarkButton(context)).performScrollTo().performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithText(markNote).fetchSemanticsNodes().isNotEmpty() }
             dismissSheet(context.getString(R.string.bookmark_note_optional))
 

@@ -162,6 +162,22 @@ object PlaybackRules {
     fun validLoop(range: LoopRange, durationMs: Long) = range.startMs >= 0 &&
         range.endMs - range.startMs >= 500 && range.endMs <= durationMs
     fun visible(video: VideoItem) = !video.hidden && video.accessible
+    fun unwatched(video: VideoItem) = visible(video) && video.lastPlayedAt == 0L && video.positionMs == 0L
+
+    /** Seconds, mm:ss or h:mm:ss. Never silently clamp a mistyped timestamp. */
+    fun parseTimestamp(input: String, durationMs: Long): Long? {
+        if (durationMs <= 0 || input.length > 16) return null
+        val fields = input.trim().replace('：', ':').split(':')
+        if (fields.size !in 1..3) return null
+        var seconds = 0L
+        for ((index, field) in fields.withIndex()) {
+            if (field.isEmpty() || !field.all { it.isDigit() }) return null
+            val value = field.toIntOrNull() ?: return null
+            if (index > 0 && (value >= 60 || field.length > 2)) return null
+            seconds = seconds * 60 + value
+        }
+        return (seconds * 1000).takeIf { it <= durationMs }
+    }
     fun next(queue: List<VideoId>, current: VideoId, mode: RepeatMode): VideoId? {
         if (mode == RepeatMode.ONE) return current
         val i = queue.indexOf(current)

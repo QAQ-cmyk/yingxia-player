@@ -58,8 +58,8 @@ class LibraryScanUiTest {
                 out.write("not a valid mp4 container bytes".repeat(64).toByteArray())
             }
 
-            graph.repository.importVideo(dup1.toString())
-            graph.repository.importVideo(dup2.toString())
+            val id1 = graph.repository.importVideo(dup1.toString()).id
+            val id2 = graph.repository.importVideo(dup2.toString()).id
             graph.repository.importVideo(unique.toString())
             // Insert corrupt row directly via repository refresh or file import helper if needed.
             graph.repository.refresh()
@@ -74,19 +74,25 @@ class LibraryScanUiTest {
                 ui.onAllNodesWithText(context.getString(R.string.scan_restart)).fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Duplicate pair should be reported cleanly.
-            val dupTexts = ui.onAllNodesWithText("scan-dup-1-$tag", substring = true).fetchSemanticsNodes()
-            assertTrue("Expected duplicate video 1 in scan results", dupTexts.isNotEmpty())
-            val dupTexts2 = ui.onAllNodesWithText("scan-dup-2-$tag", substring = true).fetchSemanticsNodes()
-            assertTrue("Expected duplicate video 2 in scan results", dupTexts2.isNotEmpty())
+            // A LazyColumn only composes visible rows. Check the actual group before scrolling.
+            val scan = ui.runOnIdle {
+                androidx.lifecycle.ViewModelProvider(ui.activity, AppViewModel.Factory(graph))[AppViewModel::class.java]
+                    .libraryScan.value
+            }
+            assertTrue("Expected both files in one duplicate group", scan.duplicates.any { group ->
+                group.any { it.id == id1 } && group.any { it.id == id2 }
+            })
+            fun assertResultVisible(name: String) {
+                ui.onNode(hasScrollAction()).performScrollToNode(hasText(name, substring = true))
+                ui.onNodeWithText(name, substring = true).assertIsDisplayed()
+            }
+            assertResultVisible("scan-dup-1-$tag")
+            assertResultVisible("scan-dup-2-$tag")
 
-            // Corrupt file should be listed under unreadable without crashing the app (if indexed by MediaStore).
-            val hasBadInLibrary = graph.repository.allVideos().any { it.uri == bad.toString() }
-            if (hasBadInLibrary) {
-                assertTrue(
-                    "Expected corrupt file reported as unreadable",
-                    ui.onAllNodesWithText("scan-corrupt-$tag", substring = true).fetchSemanticsNodes().isNotEmpty(),
-                )
+            // Not every MediaStore indexes corrupt videos.
+            if (graph.repository.allVideos().any { it.uri == bad.toString() }) {
+                assertTrue(scan.unreadable.any { it.first.uri == bad.toString() })
+                assertResultVisible("scan-corrupt-$tag")
             }
         } finally {
             createdUris.forEach { runCatching { resolver.delete(it, null, null) } }

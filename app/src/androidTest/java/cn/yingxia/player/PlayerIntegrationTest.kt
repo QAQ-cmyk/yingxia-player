@@ -91,6 +91,58 @@ class PlayerIntegrationTest {
         assertTrue(player.execute(PlayerCommand.Open(fixture.id, listOf(fixture.id, second.id))).isSuccess)
         eventually { player.state.value.isPlaying }
     }
+    @Test fun pauseAndCloseInvalidateSlowOpenAndResume() = runBlocking {
+        var waiting = CompletableDeferred<Unit>()
+        var proceed = CompletableDeferred<Unit>()
+        val delayed = object : VideoRepository by repository {
+            override suspend fun requirePlayable(id: VideoId): VideoItem {
+                waiting.complete(Unit)
+                proceed.await()
+                return repository.requirePlayable(id)
+            }
+            override suspend fun requirePlayable(video: VideoItem) = requirePlayable(video.id)
+        }
+        val child = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val controller = withContext(Dispatchers.Main) { Media3Controller(context, delayed, SettingsRepository(context), child) }
+        try {
+            suspend fun interrupt(start: PlayerCommand, stop: PlayerCommand) {
+                waiting = CompletableDeferred()
+                proceed = CompletableDeferred()
+                val loading = async { controller.execute(start).getOrThrow() }
+                withTimeout(10000) { waiting.await() }
+                controller.execute(stop).getOrThrow()
+                proceed.complete(Unit)
+                loading.await()
+                withContext(Dispatchers.Main) { assertFalse(controller.surfacePlayer.playWhenReady) }
+            }
+            val open = PlayerCommand.Open(fixture.id, listOf(fixture.id))
+            interrupt(open, PlayerCommand.Pause)
+            assertNull(controller.state.value.video)
+            interrupt(open, PlayerCommand.Close)
+            assertNull(controller.state.value.video)
+            controller.execute(open).getOrThrow()
+            eventually { controller.state.value.isPlaying }
+            controller.execute(PlayerCommand.Pause).getOrThrow()
+            interrupt(PlayerCommand.Play, PlayerCommand.Pause)
+            assertEquals(fixture.id, controller.state.value.video?.id)
+            interrupt(PlayerCommand.Toggle, PlayerCommand.Close)
+            assertNull(controller.state.value.video)
+        } finally {
+            proceed.complete(Unit)
+            child.coroutineContext[Job]!!.cancelAndJoin()
+            withContext(Dispatchers.Main) { controller.release() }
+        }
+    }
+
+    @Test fun pausedSeekToEndDoesNotAdvanceQueue() = runBlocking {
+        open()
+        player.execute(PlayerCommand.Pause).getOrThrow()
+        player.execute(PlayerCommand.Seek(player.state.value.durationMs)).getOrThrow()
+        delay(750)
+        assertFalse(player.state.value.isPlaying)
+        assertEquals(fixture.id, player.state.value.video?.id)
+    }
+
     @Test fun relocationPreservesRecordsAndRealDeleteOnlyRemovesSelectedFile() = runBlocking {
         repository.setFavorite(setOf(fixture.id), true)
         repository.saveProgress(fixture.id, 4200)

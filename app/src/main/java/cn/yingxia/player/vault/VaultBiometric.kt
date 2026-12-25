@@ -68,7 +68,7 @@ internal class VaultBiometric(
         }
     }
 
-    fun completeEnroll(password: CharArray, authedCipher: Cipher) {
+    fun completeEnroll(password: CharArray, authedCipher: Cipher, beforeCommit: () -> Unit) {
         check(config.length() in 60..65536) { "Vault is not configured" }
         val currentConfig = config.readBytes()
         val digest = fingerprint(currentConfig)
@@ -94,6 +94,7 @@ internal class VaultBiometric(
                 s.writeInt(wrappedKeyset.size)
                 s.write(wrappedKeyset)
             }
+            beforeCommit()
             VaultCrypto.atomicWrite(envelope, out.toByteArray())
             syncDirectory()
         } finally {

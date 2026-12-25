@@ -11,6 +11,27 @@ import java.io.ByteArrayInputStream
 import java.io.InputStream
 
 class PlaybackRulesTest {
+    @Test fun timestampsSupportSecondsAndClockFormatsWithoutOverflow() {
+        assertEquals(0L, PlaybackRules.parseTimestamp("0", 5000))
+        assertEquals(75000L, PlaybackRules.parseTimestamp(" 75 ", 75000))
+        assertEquals(75000L, PlaybackRules.parseTimestamp("1：15", 75000))
+        assertEquals(3723000L, PlaybackRules.parseTimestamp("1:02:03", 4000000))
+        assertEquals(3660000L, PlaybackRules.parseTimestamp("61:00", 4000000))
+        for (bad in listOf("", "-1", "0:60", "1:60:00", "1::2", ":30", "2:", "0:0:0:0", "99", "9999999999999999")) {
+            assertNull(bad, PlaybackRules.parseTimestamp(bad, 75000))
+        }
+        assertNull(PlaybackRules.parseTimestamp("0", 0))
+    }
+
+    @Test fun unwatchedRequiresVisibleAndNoRecordedPlay() {
+        val clip = VideoItem(VideoId("x"), "", "", "", "", 10000, 1)
+        assertTrue(PlaybackRules.unwatched(clip))
+        assertFalse(PlaybackRules.unwatched(clip.copy(positionMs = 1000)))
+        assertFalse(PlaybackRules.unwatched(clip.copy(lastPlayedAt = 100)))
+        assertFalse(PlaybackRules.unwatched(clip.copy(hidden = true)))
+        assertFalse(PlaybackRules.unwatched(clip.copy(accessible = false)))
+    }
+
     @Test fun supportedSpeedsAndTemporaryBoostNeverSlowPlayback() {
         assertEquals(listOf(.25f, .5f, .75f, 1f, 1.25f, 1.5f, 2f, 3f), PlaybackRules.speeds)
         assertEquals(listOf(1.5f, 2f, 2.5f, 3f, 4f), PlaybackRules.holdSpeeds)

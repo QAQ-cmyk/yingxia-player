@@ -2,6 +2,7 @@ package cn.yingxia.player
 
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.yingxia.player.vault.VaultStore
+import kotlinx.coroutines.CancellationException
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -38,6 +39,38 @@ class VaultRecoveryTest {
     private fun rejected(block: () -> Unit): Exception {
         try { block() } catch (expected: Exception) { return expected }
         throw AssertionError("Expected operation to fail")
+    }
+
+    @Test fun lockRevokesPendingUnlockEvenAfterAnotherSessionStarts() {
+        val generation = vault.lockGeneration
+        val previous = vault.requireSession()
+        vault.lock()
+        assertTrue(rejected { previous.requireOpen() } is IllegalStateException)
+        assertTrue(rejected { vault.unlock(old.toCharArray(), generation) } is CancellationException)
+        assertNull(vault.session)
+
+        vault.unlock(old.toCharArray())
+        val current = vault.requireSession()
+        assertTrue(rejected { vault.unlock(old.toCharArray(), generation) } is CancellationException)
+        assertSame(current, vault.requireSession())
+    }
+
+    @Test fun cancelledFirstSetupLeavesNoConfigurationAndCanBeRetried() {
+        val firstRun = VaultStore(context, File(directory, "first-run"))
+        try {
+            val generation = firstRun.lockGeneration
+            firstRun.lock()
+            assertTrue(rejected { firstRun.setup(old.toCharArray(), generation) } is CancellationException)
+            assertNull(firstRun.session)
+            assertFalse(firstRun.configured)
+            assertTrue(firstRun.directory.listFiles()!!.isEmpty())
+            assertTrue(firstRun.directory.delete())
+            firstRun.setup(fresh.toCharArray())
+            firstRun.lock()
+            rejected { firstRun.unlock(old.toCharArray()) }
+            firstRun.unlock(fresh.toCharArray())
+            firstRun.requireSession().requireOpen()
+        } finally { firstRun.lock() }
     }
 
     @Test fun recoverySurvivesReopenPreservesVideoAndRevokesOldCredentials() {

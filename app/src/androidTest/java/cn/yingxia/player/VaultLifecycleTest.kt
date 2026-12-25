@@ -76,6 +76,11 @@ class VaultLifecycleTest {
             assertFalse(player.state.value.boosting)
             assertEquals(1.25f, player.state.value.effectiveSpeed)
             player.execute(PlayerCommand.Pause)
+            ui.onNodeWithTag("time-button").performClick()
+            ui.onNodeWithTag("jump-input").performTextInput("3")
+            ui.onNodeWithTag("jump-confirm").performScrollTo().performClick()
+            ui.waitUntil(5000) { player.state.value.positionMs == 3000L }
+            assertFalse(player.state.value.isPlaying)
             player.execute(PlayerCommand.Seek(3500))
             ui.waitForIdle()
             touch(MotionEvent.ACTION_DOWN, 80f, 100f)
@@ -101,7 +106,7 @@ class VaultLifecycleTest {
             ui.onNode(hasText(context.getString(R.string.player_shortcut_bookmark)) and hasAnyAncestor(hasTestTag("vault-screen")), useUnmergedTree = true).performClick()
             ui.onNodeWithText(context.getString(R.string.player_lock_vault_home)).assertIsDisplayed()
             ui.onNodeWithText(context.getString(R.string.bookmark_note_optional)).performTextInput("安全播放界面的私密书签")
-            ui.onNodeWithText(context.getString(R.string.bookmark_add_at, "").trim(), substring = true).performClick()
+            ui.onNode(addBookmarkButton(context)).performScrollTo().performClick()
             withTimeout(10000) { while (session.repository.bookmarks.value.isEmpty()) delay(50) }
             assertEquals("安全播放界面的私密书签", session.repository.bookmarks.value.single().note)
             assertNull(graph.repository.get(privateId))
@@ -205,6 +210,26 @@ class VaultLifecycleTest {
             ui.onNodeWithTag("vault-password").performScrollTo().performTextInput("my new UI password")
             ui.onNodeWithTag("vault-unlock").performScrollTo().performClick()
             ui.waitUntil(60000) { graph.vault.state.value.entries.size == 1 && !graph.vault.state.value.busy }
+            assertEquals(privateId.value, graph.vault.state.value.entries.single().id)
+
+            val interrupted = List(2) { "my new UI password".toCharArray() }
+            val duplicate = "ignored duplicate password".toCharArray()
+            withContext(Dispatchers.Main) {
+                graph.vault.lock()
+                for (credential in interrupted) {
+                    graph.vault.unlock(credential)
+                    graph.vault.lock()
+                    assertNull(graph.vault.store.session)
+                }
+                graph.vault.unlock("my new UI password".toCharArray())
+                graph.vault.unlock(duplicate)
+                assertTrue(duplicate.all { it == '\u0000' })
+            }
+            ui.waitUntil(60000) {
+                graph.vault.state.value.unlocked && !graph.vault.state.value.busy &&
+                    interrupted.all { credential -> credential.all { it == '\u0000' } }
+            }
+            graph.vault.store.requireSession().requireOpen()
             assertEquals(privateId.value, graph.vault.state.value.entries.single().id)
 
         } finally {

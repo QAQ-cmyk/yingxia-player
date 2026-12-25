@@ -42,6 +42,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -55,6 +57,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -130,7 +136,7 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
         var page by rememberSaveable { mutableStateOf("") }
         var folder by rememberSaveable { mutableStateOf<String?>(null) }
         var query by rememberSaveable { mutableStateOf("") }
-        var filter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 2=InProgress, 1=Favorites, 3=Bookmarks, 4=History
+        var filter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 2=InProgress, 1=Favorites, 3=Bookmarks, 4=History, 5=Unwatched
         var historyOrder by rememberSaveable { mutableStateOf(SortOrder.RECENT_PLAY) }
         val showLibrary = !hasActiveVideo
         val baseLift = when {
@@ -313,6 +319,7 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
             when (filter) {
                 2 -> searchMatched.filter { it.positionMs > 0 && it.durationMs - it.positionMs > 5000 }
                 1 -> searchMatched.filter { it.favorite }
+                5 -> searchMatched.filter(PlaybackRules::unwatched)
                 4 -> searchMatched.filter { it.lastPlayedAt > 0 }
                 else -> searchMatched
             }
@@ -399,12 +406,11 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                         "settings" -> stringResource(R.string.title_settings)
                         "backup" -> stringResource(R.string.title_backup)
                         "scan" -> stringResource(R.string.title_scan)
-                        else -> if (folder != null) managedFolders.firstOrNull { it.uri == folder }?.name ?: current.firstOrNull()?.folder ?: stringResource(R.string.title_folder_fallback) else ""
+                        else -> if (folder != null) managedFolders.firstOrNull { it.uri == folder }?.name ?: current.firstOrNull()?.folderLabel() ?: stringResource(R.string.title_folder_fallback) else ""
                     }
                     val topLevel = page.isEmpty() && folder == null
 
-                    // Minimalist Top App Header (no duplicated + across irrelevant tabs!)
-                    Row(
+                    if (!topLevel || tab != 0) Row(
                         Modifier.fillMaxWidth()
                             .heightIn(min = 52.dp)
                             .padding(start = if (topLevel) 16.dp else 6.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
@@ -415,39 +421,14 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_back))
                             }
                         }
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                nestedTitle.ifEmpty { if (tab == 0) stringResource(R.string.app_name) else titles[tab] },
-                                style = if (topLevel) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (topLevel && tab == 0) {
-                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                                    Text(
-                                        stringResource(if (vm.graph.sync.enabled) R.string.badge_sync_edition else R.string.badge_zero_net),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            nestedTitle.ifEmpty { titles[tab] },
+                            modifier = Modifier.weight(1f),
+                            style = if (topLevel) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         when {
-                            topLevel && tab == 0 -> {
-                                Surface(
-                                    onClick = importFile,
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.Add, stringResource(R.string.action_open_local_video), modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(stringResource(R.string.action_import_short), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
                             topLevel && tab == 1 -> {
                                 Surface(
                                     onClick = { newFolder = true },
@@ -464,7 +445,7 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                             topLevel && tab == 2 -> {
                                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                     Text(
-                                        stringResource(R.string.space_version_badge, BuildConfig.VERSION_NAME),
+                                        stringResource(if (vm.graph.sync.enabled) R.string.badge_sync_edition else R.string.badge_zero_net) + " · v" + BuildConfig.VERSION_NAME,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -522,7 +503,9 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                                     else -> "videos"
                                 }
                                 Column(Modifier.fillMaxSize()) {
-                                    if (listKind != "hidden") {
+                                    if (currentScreen == "tab0") {
+                                        LibraryToolbar(query, onQuery, { searchFocused = it }, importFile)
+                                    } else if (listKind != "hidden") {
                                         SearchField(query, onQuery, { searchFocused = it }, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                                     } else {
                                         Text(
@@ -769,6 +752,44 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
     }
 }
 
+// Virtual folders are localized when displayed, even for files imported before a language change.
+@Composable internal fun VideoItem.folderLabel(): String = when {
+    folderKey == "documents" && source == "document" -> stringResource(R.string.media_manual_folder)
+    folderKey == "documents" && source == "share" -> stringResource(R.string.media_shared_folder)
+    else -> folder
+}
+
+@Composable private fun LibraryToolbar(
+    query: String,
+    onQuery: (String) -> Unit,
+    onFocus: (Boolean) -> Unit,
+    importFile: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SearchField(query, onQuery, onFocus, Modifier.weight(1f))
+        Surface(
+            onClick = importFile,
+            modifier = Modifier.testTag("library-import"),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.primary,
+        ) {
+            Row(
+                Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Add, stringResource(R.string.action_open_local_video), Modifier.size(18.dp))
+                Text(stringResource(R.string.action_import_short), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
+}
+
 @Composable private fun SearchField(query: String, onQuery: (String) -> Unit, onFocus: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val focusManager = LocalFocusManager.current
     DisposableEffect(Unit) { onDispose { onFocus(false) } }
@@ -782,16 +803,24 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .testTag("library-search")
             .onFocusChanged { onFocus(it.isFocused) },
         decorationBox = { inner ->
-            Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Search, null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) Text(stringResource(R.string.search_placeholder_v2), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        val hint = when {
+                            maxWidth >= 240.dp * LocalDensity.current.fontScale -> R.string.search_placeholder_v2
+                            maxWidth >= 134.dp * LocalDensity.current.fontScale -> R.string.search_placeholder
+                            else -> R.string.library_search_short
+                        }
+                        Text(stringResource(hint), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     inner()
                 }
                 if (query.isNotEmpty()) {
@@ -799,7 +828,7 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                         Icons.Outlined.Close,
                         stringResource(R.string.search_clear),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp).clickable { onQuery(""); focusManager.clearFocus() },
+                        modifier = Modifier.size(48.dp).clickable { onQuery(""); focusManager.clearFocus() }.padding(14.dp),
                     )
                 }
             }
@@ -818,69 +847,68 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
     modifier: Modifier = Modifier,
 ) {
     var sortMenu by remember { mutableStateOf(false) }
-    val dark = MaterialTheme.colorScheme.background == CinemaDarkCanvas
     val pills = listOf(
         0 to "${stringResource(R.string.filter_all_videos)} $totalMatchingCount",
         2 to stringResource(R.string.filter_in_progress),
         1 to stringResource(R.string.filter_favorites),
+        5 to stringResource(R.string.filter_unwatched),
         3 to stringResource(R.string.filter_bookmarks),
         4 to stringResource(R.string.filter_history),
     )
-    Row(modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val orderLabel = stringResource(order.labelRes())
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val scroll = rememberScrollState()
+        val background = MaterialTheme.colorScheme.background
+        Row(Modifier.weight(1f).drawWithContent {
+            drawContent()
+            val edge = 12.dp.toPx()
+            if (scroll.canScrollForward) {
+                drawRect(Brush.horizontalGradient(listOf(Color.Transparent, background), startX = size.width - edge))
+            }
+            if (scroll.canScrollBackward) {
+                drawRect(Brush.horizontalGradient(listOf(background, Color.Transparent), endX = edge))
+            }
+        }.horizontalScroll(scroll)) {
             pills.forEach { (idx, label) ->
                 val active = filter == idx
-                val bg = when {
-                    active && dark -> Color(0xFFF3F4F6)
-                    active -> ObsidianSurface
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
-                }
-                val fg = when {
-                    active && dark -> ObsidianSurface
-                    active -> Color.White
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(
-                    onClick = { onFilter(idx) },
-                    shape = CircleShape,
-                    color = bg,
-                    modifier = Modifier.testTag("filter-pill-$idx"),
+                val requester = remember { BringIntoViewRequester() }
+                LaunchedEffect(active) { if (active) requester.bringIntoView() }
+                Box(
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                        .bringIntoViewRequester(requester).testTag("filter-pill-$idx")
+                        .selectable(selected = active, role = Role.Tab, onClick = { onFilter(idx) })
+                        .heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        label,
-                        color = fg,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        label, maxLines = 1, fontSize = 13.sp,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     )
+                    if (active) {
+                        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
+                            .size(width = 20.dp, height = 3.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                    }
                 }
             }
         }
-        Spacer(Modifier.width(4.dp))
-        if (scanning) {
-            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-        } else {
-            IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Outlined.Refresh, stringResource(R.string.action_refresh_videos), modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            if (scanning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            else IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, stringResource(R.string.action_refresh_videos), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Box {
-            Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).clickable { sortMenu = true }.padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.Sort, stringResource(R.string.action_sort), modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(3.dp))
-                Text(stringResource(order.labelRes()), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            IconButton(onClick = { sortMenu = true }, modifier = Modifier.semantics { stateDescription = orderLabel }) {
+                Icon(Icons.AutoMirrored.Outlined.Sort, stringResource(R.string.action_sort), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(sortMenu, { sortMenu = false }, shape = RoundedCornerShape(12.dp)) {
-                SortOrder.entries.forEach { o ->
-                    DropdownMenuItem(text = { Text(stringResource(o.labelRes())) }, onClick = { onOrder(o); sortMenu = false })
+                SortOrder.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(option.labelRes())) },
+                        trailingIcon = { if (order == option) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                        onClick = { onOrder(option); sortMenu = false },
+                    )
                 }
             }
         }
@@ -1023,6 +1051,7 @@ private object ResponsiveVideoGridCells : GridCells {
                     history -> Triple(R.string.empty_history_title, R.string.empty_history_desc, false)
                     listKind == "favorites" -> Triple(R.string.empty_favorites_title, R.string.empty_favorites_desc, false)
                     listKind == "folder" -> Triple(R.string.empty_folder_title, R.string.empty_folder_desc, false)
+                    filter == 5 -> Triple(R.string.empty_unwatched_title, R.string.empty_unwatched_desc, false)
                     filter == 2 -> Triple(R.string.empty_in_progress_title, R.string.empty_in_progress_desc, false)
                     else -> Triple(R.string.empty_library_title, R.string.empty_library_desc, true)
                 }
@@ -1182,7 +1211,7 @@ private object LocalVideoThumbnails {
             Column(Modifier.weight(1f)) {
                 Text(video.displayTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(
-                    if (!video.accessible) stringResource(R.string.status_regrant_needed) else "${video.folder} · ${fileSize(video.sizeBytes)}",
+                    if (!video.accessible) stringResource(R.string.status_regrant_needed) else "${video.folderLabel()} · ${fileSize(video.sizeBytes)}",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = if (!video.accessible) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1191,7 +1220,7 @@ private object LocalVideoThumbnails {
                 )
             }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(26.dp)) {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Outlined.MoreHoriz,
                         stringResource(R.string.action_more_for_video, video.name),
@@ -1298,7 +1327,7 @@ private object LocalVideoThumbnails {
             }
         }
         items(folders, key = { it.key }, contentType = { "folder-row" }) { group ->
-            val folderName = group.value.first().folder
+            val folderName = group.value.first().folderLabel()
             SectionCard {
                 Row(Modifier.fillMaxWidth().clickable { onFolder(group.key) }.padding(start = 12.dp, top = 11.dp, bottom = 11.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     val cover = group.value.firstOrNull { it.accessible }
@@ -1502,7 +1531,8 @@ private object LocalVideoThumbnails {
 
         item(key = "space-footer", contentType = "footer") {
             Text(
-                stringResource(R.string.profile_footer, BuildConfig.VERSION_NAME),
+                if (!BuildConfig.DEBUG && !vm.graph.sync.enabled) stringResource(R.string.space_version_badge, BuildConfig.VERSION_NAME)
+                else stringResource(R.string.profile_footer, BuildConfig.VERSION_NAME),
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 textAlign = TextAlign.Center,
                 fontSize = 11.sp,

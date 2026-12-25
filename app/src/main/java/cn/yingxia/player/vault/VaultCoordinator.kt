@@ -20,6 +20,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import androidx.biometric.BiometricPrompt
+import androidx.biometric.BiometricManager
+import androidx.fragment.app.FragmentActivity
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import javax.crypto.Cipher
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.BadPaddingException
 
@@ -70,7 +78,7 @@ class VaultCoordinator(
         )
     )
     private var job: Job? = null
-    private var previousJob: Job? = null
+    private val operationMutex = Mutex()
     private val epoch = AtomicLong(0)
     private var serial = 0L
     private var pendingRemovals = emptyList<RemovalTarget>()
@@ -122,7 +130,7 @@ class VaultCoordinator(
 
     fun lock() {
         epoch.incrementAndGet()
-        job?.cancel(); previousJob = job ?: previousJob; job = null
+        job?.cancel(); job = null
         try { releasePlayer?.invoke() } finally {
             releasePlayer = null; playback = null
             store.lock()
@@ -156,127 +164,100 @@ class VaultCoordinator(
     private fun str(id: Int, vararg args: Any) = AppLocale.str(context, id, *args)
 
     fun unlock(password: CharArray) {
-        if (state.value.busy) { password.fill('\u0000'); return }
-        run(str(R.string.vault_prog_unlocking)) {
-            val openingExisting = store.configured
+        if (!state.value.visible || state.value.unlocked) { password.fill('\u0000'); return }
+        val generation = store.lockGeneration
+        val task = run(str(R.string.vault_prog_unlocking)) {
             try {
                 withContext(Dispatchers.IO) {
-                    if (openingExisting) store.unlock(password) else store.setup(password)
+                    if (store.configured) store.unlock(password, generation) else store.setup(password, generation)
                 }
-                state.update { it.copy(configured = true, unlocked = true) }
-            } catch (e: CancellationException) {
-                throw e
             } catch (_: BadPaddingException) {
-                store.lock()
-                state.update { it.copy(unlocked = false) }
                 error(str(R.string.vault_error_wrong_password))
-            } catch (e: Exception) {
-                store.lock()
-                state.update { it.copy(unlocked = false) }
-                throw e
             } finally { password.fill('\u0000') }
-            refresh()
-            if (consentAnswer != null) finishConsent()
-            reconcileRemovedSources()
-            if (pendingSyncAfterUnlock) {
-                pendingSyncAfterUnlock = false
-                runBackupSyncInline(explicit = true)
-            }
+            afterUnlock()
+        }
+        task.clearOnFinish(password)
+    }
+
+    private suspend fun afterUnlock() {
+        state.update { it.copy(configured = true, unlocked = true, biometricEnabled = store.biometric.enabled) }
+        refresh()
+        if (consentAnswer != null) finishConsent()
+        reconcileRemovedSources()
+        if (pendingSyncAfterUnlock) {
+            pendingSyncAfterUnlock = false
+            runBackupSyncInline(explicit = true)
         }
     }
 
-    fun unlockWithBiometric(activity: androidx.fragment.app.FragmentActivity) {
-        if (state.value.busy || !store.configured || !store.biometric.enabled) return
-        val cipher = runCatching { store.biometric.createUnlockCipher() }.getOrElse { err ->
-            state.update { it.copy(biometricEnabled = store.biometric.enabled, message = err.message) }
-            return
-        }
-        val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
-            .setTitle(str(R.string.vault_biometric_title))
-            .setSubtitle(str(R.string.vault_biometric_unlock_subtitle))
-            .setNegativeButtonText(str(R.string.action_cancel))
-            .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-        val prompt = androidx.biometric.BiometricPrompt(
-            activity,
-            androidx.core.content.ContextCompat.getMainExecutor(activity),
-            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
-                    val authed = result.cryptoObject?.cipher ?: return
-                    run(str(R.string.vault_prog_unlocking)) {
-                        val unlocked = withContext(Dispatchers.IO) { store.biometric.unlockWithCipher(authed) }
-                        store.adoptUnlockedSession(unlocked)
-                        state.update { it.copy(configured = true, unlocked = true, biometricEnabled = store.biometric.enabled) }
-                        refresh()
-                        if (consentAnswer != null) finishConsent()
-                        reconcileRemovedSources()
-                        if (pendingSyncAfterUnlock) {
-                            pendingSyncAfterUnlock = false
-                            runBackupSyncInline(explicit = true)
-                        }
-                    }
+    // Bind the system prompt to the same cancellable operation as password unlock.
+    // A late callback after lock() must never start a fresh operation.
+    private suspend fun authenticate(activity: FragmentActivity, cipher: Cipher, enroll: Boolean): Cipher? =
+        suspendCancellableCoroutine { pending ->
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(str(if (enroll) R.string.vault_biometric_enroll_title else R.string.vault_biometric_title))
+                .setSubtitle(str(if (enroll) R.string.vault_biometric_enroll_subtitle else R.string.vault_biometric_unlock_subtitle))
+                .setNegativeButtonText(str(R.string.action_cancel))
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .build()
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    if (pending.isActive) pending.resume(result.cryptoObject?.cipher)
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    if (errorCode != androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED &&
-                        errorCode != androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                    ) {
+                    if (!pending.isActive) return
+                    if (errorCode !in setOf(BiometricPrompt.ERROR_CANCELED, BiometricPrompt.ERROR_USER_CANCELED,
+                            BiometricPrompt.ERROR_NEGATIVE_BUTTON)) {
                         state.update { it.copy(message = errString.toString()) }
                     }
+                    pending.resume(null)
                 }
+            })
+            pending.invokeOnCancellation { executor.execute { prompt.cancelAuthentication() } }
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+        }
+
+    fun unlockWithBiometric(activity: FragmentActivity) {
+        if (!state.value.visible || state.value.unlocked || !store.configured || !store.biometric.enabled) return
+        val generation = store.lockGeneration
+        run(str(R.string.vault_prog_unlocking)) {
+            val cipher = try { store.biometric.createUnlockCipher() } catch (e: Exception) {
+                state.update { it.copy(biometricEnabled = store.biometric.enabled) }
+                throw e
             }
-        )
-        prompt.authenticate(promptInfo, androidx.biometric.BiometricPrompt.CryptoObject(cipher))
+            val authed = authenticate(activity, cipher, enroll = false) ?: return@run
+            withContext(Dispatchers.IO) {
+                store.adoptUnlockedSession(generation, store.biometric.unlockWithCipher(authed))
+            }
+            afterUnlock()
+        }
     }
 
-    fun enrollBiometric(activity: androidx.fragment.app.FragmentActivity, password: CharArray) {
-        if (state.value.busy || !store.configured || !store.biometric.hardwareAvailable()) {
+    fun enrollBiometric(activity: FragmentActivity, password: CharArray) {
+        if (!state.value.visible || !state.value.unlocked || !store.configured || !store.biometric.hardwareAvailable()) {
             password.fill('\u0000')
             return
         }
-        val cipher = runCatching { store.biometric.createEnrollCipher() }.getOrElse { err ->
-            password.fill('\u0000')
-            state.update { it.copy(message = err.message) }
-            return
-        }
-        val pwdCopy = password.clone()
-        password.fill('\u0000')
-        val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
-            .setTitle(str(R.string.vault_biometric_enroll_title))
-            .setSubtitle(str(R.string.vault_biometric_enroll_subtitle))
-            .setNegativeButtonText(str(R.string.action_cancel))
-            .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-        val prompt = androidx.biometric.BiometricPrompt(
-            activity,
-            androidx.core.content.ContextCompat.getMainExecutor(activity),
-            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
-                    val authed = result.cryptoObject?.cipher ?: run { pwdCopy.fill('\u0000'); return }
-                    run(str(R.string.vault_prog_verifying_local)) {
-                        try {
-                            withContext(Dispatchers.IO) { store.biometric.completeEnroll(pwdCopy, authed) }
-                            state.update {
-                                it.copy(
-                                    biometricEnabled = store.biometric.enabled,
-                                    message = str(R.string.vault_biometric_enabled_msg),
-                                )
-                            }
-                        } finally {
-                            pwdCopy.fill('\u0000')
-                        }
-                    }
-                }
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    pwdCopy.fill('\u0000')
-                    if (errorCode != androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED &&
-                        errorCode != androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                    ) {
-                        state.update { it.copy(message = errString.toString()) }
-                    }
+        val task = run(str(R.string.vault_prog_verifying_local)) {
+            val authed = authenticate(activity, store.biometric.createEnrollCipher(), enroll = true) ?: return@run
+            withContext(Dispatchers.IO) {
+                val worker = currentCoroutineContext()
+                store.biometric.completeEnroll(password, authed) {
+                    worker.ensureActive()
+                    store.requireSession().requireOpen()
                 }
             }
-        )
-        prompt.authenticate(promptInfo, androidx.biometric.BiometricPrompt.CryptoObject(cipher))
+            state.update {
+                it.copy(biometricEnabled = store.biometric.enabled, message = str(R.string.vault_biometric_enabled_msg))
+            }
+        }
+        task.clearOnFinish(password)
+    }
+
+    // Covers rejected requests and cancellation before a coroutine gets to its finally block.
+    private fun Job?.clearOnFinish(password: CharArray) {
+        if (this == null) password.fill('\u0000') else invokeOnCompletion { password.fill('\u0000') }
     }
 
     fun disableBiometric() {
@@ -301,7 +282,7 @@ class VaultCoordinator(
         val lockedAction = action == RecoveryAction.RESET
         if (!state.value.visible || !state.value.configured || state.value.busy || job?.isActive == true ||
             state.value.unlocked == lockedAction) { clear(); return }
-        run(str(R.string.vault_prog_verifying_local)) {
+        val task = run(str(R.string.vault_prog_verifying_local)) {
             withContext(Dispatchers.IO) {
                 val worker = currentCoroutineContext()
                 val beforeCommit: () -> Unit = { worker.ensureActive(); if (!lockedAction) store.requireSession().requireOpen() }
@@ -332,7 +313,7 @@ class VaultCoordinator(
                 )
             }
         }
-        job?.invokeOnCompletion { clear() }
+        if (task == null) clear() else task.invokeOnCompletion { clear() }
     }
 
     fun importConfirmed() = importConfirmed(removeOriginals = null)
@@ -842,7 +823,8 @@ class VaultCoordinator(
             state.update { it.copy(message = str(R.string.vault_backup_unlock_first_to_merge)) }
             return
         }
-        run(str(R.string.vault_backup_prog_verifying_password)) {
+        val generation = store.lockGeneration
+        val task = run(str(R.string.vault_backup_prog_verifying_password)) {
             try {
                 val backend = withContext(Dispatchers.IO) {
                     if (useLegacy) {
@@ -854,7 +836,7 @@ class VaultCoordinator(
                     }
                 }
                 val result = if (!store.configured) {
-                    val restored = VaultBackupEngine.restoreIntoEmpty(context, store, backend, password, ::progress)
+                    val restored = VaultBackupEngine.restoreIntoEmpty(context, store, backend, password, generation, ::progress)
                     if (!useLegacy && !uriString.isNullOrBlank()) {
                         settings.setVaultBackupLocation(uriString, backend.label)
                         settings.setVaultBackupLastSyncAt(System.currentTimeMillis())
@@ -887,6 +869,7 @@ class VaultCoordinator(
                 password.fill('\u0000')
             }
         }
+        task.clearOnFinish(password)
     }
 
     private suspend fun runBackupSyncInline(explicit: Boolean) {
@@ -987,23 +970,26 @@ class VaultCoordinator(
 
     private fun progress(text: String) { if (state.value.busy) state.update { it.copy(progress = text) } }
 
-    private fun run(label: String, allowWaiting: Boolean = false, action: suspend () -> Unit) {
-        if (job?.isActive == true || state.value.busy && !allowWaiting) return
+    private fun run(label: String, allowWaiting: Boolean = false, action: suspend () -> Unit): Job? {
+        if (job?.isActive == true || state.value.busy && !allowWaiting) return null
         val token = epoch.get()
         state.update { it.copy(busy = true, message = null, progress = label) }
-        job = scope.launch {
+        val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                previousJob?.join(); previousJob = null
-                ensureActive(); action()
+                operationMutex.withLock { ensureActive(); action() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                pendingRemovals = emptyList()
-                batchStats = null
-                if (token == epoch.get()) state.update { it.copy(message = e.message ?: str(R.string.vault_error_operation_incomplete)) }
+                if (token == epoch.get()) {
+                    pendingRemovals = emptyList()
+                    batchStats = null
+                    state.update { it.copy(message = e.message ?: str(R.string.vault_error_operation_incomplete)) }
+                }
             } finally {
                 if (token == epoch.get()) state.update { it.copy(busy = launchedConsent != null && consentAnswer == null, progress = "") }
-                else store.lock() // A slow password derivation must not leave a session unlocked after backgrounding.
             }
         }
+        job = task
+        task.start()
+        return task
     }
 }

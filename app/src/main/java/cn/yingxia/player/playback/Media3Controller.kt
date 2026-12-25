@@ -33,13 +33,15 @@ class Media3Controller(private val context: Context, private val repository: Vid
     private var isClosing = false
     private var released = false
     private val openMutex = Mutex()
+    // Main-thread only. A suspended source check must not outlive pause, close or a newer open.
+    private var playbackRequest = 0L
+    private fun isCurrent(request: Long) = !released && request == playbackRequest
 
     init {
         surfacePlayer.addListener(object : Player.Listener {
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
-                    endBoost()
-                    surfacePlayer.pause()
+                    pause()
                 }
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -55,13 +57,16 @@ class Media3Controller(private val context: Context, private val repository: Vid
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updatePosition()
-                if (playbackState == Player.STATE_ENDED && !autoAdvance && !isClosing && state.value.video != null) {
+                if (playbackState == Player.STATE_ENDED && surfacePlayer.playWhenReady &&
+                    !autoAdvance && !isClosing && state.value.video != null) {
+                    val request = playbackRequest
                     autoAdvance = true
                     scope.launch {
                         try {
+                            if (!isCurrent(request) || !surfacePlayer.playWhenReady) return@launch
                             val range = state.value.loop
                             if (range != null) { surfacePlayer.seekTo(range.startMs); surfacePlayer.play() }
-                            else advance()
+                            else advance(request)
                         } finally { autoAdvance = false }
                     }
                 }
@@ -109,17 +114,19 @@ class Media3Controller(private val context: Context, private val repository: Vid
 
     override suspend fun execute(command: PlayerCommand): Result<Unit> = withContext(Dispatchers.Main.immediate) {
         if (released) return@withContext Result.failure(IllegalStateException(str(R.string.player_error_session_closed)))
+        val request = when (command) {
+            is PlayerCommand.Open, is PlayerCommand.OpenShared, PlayerCommand.Next, PlayerCommand.Previous -> ++playbackRequest
+            else -> playbackRequest
+        }
         try {
             when (command) {
                 is PlayerCommand.OpenShared -> openMutex.withLock {
-                    open(command.video.id, listOf(command.video.id), 0L, false, command.video)
+                    open(request, command.video.id, listOf(command.video.id), 0L, false, command.video)
                 }
-                is PlayerCommand.Open -> openMutex.withLock { open(command.id, command.queue, command.positionMs, command.recordHistory) }
-                PlayerCommand.Play -> { state.value.video?.let { repository.requirePlayable(it); if (surfacePlayer.playbackState == Player.STATE_ENDED) surfacePlayer.seekTo(0); surfacePlayer.play() } }
-                PlayerCommand.Pause -> { endBoost(); surfacePlayer.pause(); saveProgress() }
-                PlayerCommand.Toggle -> if (surfacePlayer.isPlaying) { endBoost(); surfacePlayer.pause() } else {
-                    state.value.video?.let { repository.requirePlayable(it); if (surfacePlayer.playbackState == Player.STATE_ENDED) surfacePlayer.seekTo(0); surfacePlayer.play() }
-                }
+                is PlayerCommand.Open -> openMutex.withLock { open(request, command.id, command.queue, command.positionMs, command.recordHistory) }
+                PlayerCommand.Play -> play(request)
+                PlayerCommand.Pause -> pause()
+                PlayerCommand.Toggle -> if (surfacePlayer.isPlaying) pause() else play(request)
                 is PlayerCommand.Seek -> {
                     endBoost()
                     val target = PlaybackRules.seek(command.positionMs, state.value.durationMs)
@@ -149,19 +156,20 @@ class Media3Controller(private val context: Context, private val repository: Vid
                     surfacePlayer.setPlaybackSpeed(value)
                 }
                 PlayerCommand.EndBoost -> endBoost()
-                PlayerCommand.Next -> advance(manual = true)
+                PlayerCommand.Next -> advance(request, manual = true)
                 PlayerCommand.Previous -> {
                     openMutex.withLock {
                         val s = state.value
                         val i = s.queue.indexOf(s.video?.id)
-                        s.queue.getOrNull(i - 1)?.let { open(it, s.queue, null, s.recordHistory) }
+                        s.queue.getOrNull(i - 1)?.let { open(request, it, s.queue, null, s.recordHistory) }
                     }
                 }
                 is PlayerCommand.Enqueue -> {
                     val allowed = repository.videos.first().map { it.id }.toSet()
+                    if (!isCurrent(request)) return@withContext Result.success(Unit)
                     val ids = command.ids.filter { it in allowed }
                     val queue = (state.value.queue + ids).distinct()
-                    if (state.value.video == null && queue.isNotEmpty()) openMutex.withLock { open(queue.first(), queue, null, true) }
+                    if (state.value.video == null && queue.isNotEmpty()) openMutex.withLock { open(request, queue.first(), queue, null, true) }
                     else mutableState.update { it.copy(queue = queue) }
                 }
                 is PlayerCommand.SetRepeat -> mutableState.update { it.copy(repeatMode = command.mode) }
@@ -182,13 +190,31 @@ class Media3Controller(private val context: Context, private val repository: Vid
         }
     }
 
-    private suspend fun open(id: VideoId, queue: List<VideoId>, start: Long?, recordHistory: Boolean, shared: VideoItem? = null) {
+    private fun pause() {
+        playbackRequest++
+        endBoost()
+        surfacePlayer.pause()
+        saveProgress()
+    }
+
+    private suspend fun play(request: Long) {
+        val video = state.value.video ?: return
+        repository.requirePlayable(video)
+        if (!isCurrent(request) || state.value.video?.id != video.id) return
+        if (surfacePlayer.playbackState == Player.STATE_ENDED) surfacePlayer.seekTo(0)
+        surfacePlayer.play()
+    }
+
+    private suspend fun open(request: Long, id: VideoId, queue: List<VideoId>, start: Long?, recordHistory: Boolean, shared: VideoItem? = null) {
+        if (!isCurrent(request)) return
         val transient = shared ?: state.value.video?.takeIf { !recordHistory && it.id == id && it.source == "share" }
         val video = transient?.let { repository.requirePlayable(it) } ?: repository.requirePlayable(id)
         val safeQueue = if (transient != null) listOf(id) else {
             val visible = repository.videos.first().map { it.id }.toSet()
+            if (id !in visible) return
             (queue.filter { it in visible } + id).distinct()
         }
+        if (!isCurrent(request)) return
         saveProgress()
         endBoost()
         val mode = state.value.repeatMode
@@ -210,7 +236,7 @@ class Media3Controller(private val context: Context, private val repository: Vid
         saveProgress()
     }
     private fun mediaItem(video: VideoItem): MediaItem = MediaItem.Builder().setMediaId(video.id.value).setUri(video.uri).build()
-    private suspend fun advance(manual: Boolean = false) {
+    private suspend fun advance(request: Long, manual: Boolean = false) {
         val s = state.value
         val current = s.video?.id ?: return
         val mode = if (manual && s.repeatMode == RepeatMode.ONE) RepeatMode.SEQUENCE else s.repeatMode
@@ -220,12 +246,13 @@ class Media3Controller(private val context: Context, private val repository: Vid
             try {
                 openMutex.withLock {
                     if (state.value.video?.id == current && state.value.recordHistory == s.recordHistory) {
-                        open(next, s.queue, 0, s.recordHistory)
+                        open(request, next, s.queue, 0, s.recordHistory)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!isCurrent(request)) return
                 surfacePlayer.pause()
                 report(e as? PlayerFailure ?: PlayerFailure(FailureKind.SOURCE_MISSING, str(R.string.player_error_next_unavailable)))
             }
@@ -256,6 +283,7 @@ class Media3Controller(private val context: Context, private val repository: Vid
         mutableState.update { it.copy(boosting = false, effectiveSpeed = base) }
     }
     private fun close() {
+        playbackRequest++
         saveProgress(); endBoost()
         isClosing = true
         surfacePlayer.stop(); surfacePlayer.clearMediaItems()

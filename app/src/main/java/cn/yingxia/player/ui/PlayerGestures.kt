@@ -172,12 +172,12 @@ internal class CommitSeekBar(context: Context) : SeekBar(context) {
     init {
         max = 10_000
         contentDescription = context.getString(R.string.player_seek_bar_desc)
-        val pink = android.graphics.Color.rgb(251, 114, 153)
-        val tint = android.content.res.ColorStateList.valueOf(pink)
+        val accent = android.graphics.Color.rgb(96, 165, 250)
+        val tint = android.content.res.ColorStateList.valueOf(accent)
         progressTintList = tint
         progressBackgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.argb(110, 255, 255, 255))
         val thumbPx = (10 * resources.displayMetrics.density).toInt().coerceAtLeast(8)
-        thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pink); setSize(thumbPx, thumbPx) }
+        thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accent); setSize(thumbPx, thumbPx) }
         thumbOffset = thumbPx / 2
         setOnSeekBarChangeListener(object : OnSeekBarChangeListener {
             override fun onStartTrackingTouch(seekBar: SeekBar) { tracking = true; cancelled = false }

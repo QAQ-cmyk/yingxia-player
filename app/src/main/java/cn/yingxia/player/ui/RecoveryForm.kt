@@ -24,6 +24,9 @@ import cn.yingxia.player.vault.localizedRecoveryPresets
 import cn.yingxia.player.vault.maxRecoveryPromptLength
 import cn.yingxia.player.vault.validRecoveryPrompts
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun RecoveryForm(action: RecoveryAction, loadPrompts: suspend () -> List<String>, busy: Boolean, modifier: Modifier, onCancel: () -> Unit,
@@ -44,10 +47,15 @@ internal fun RecoveryForm(action: RecoveryAction, loadPrompts: suspend () -> Lis
     var stored by remember { mutableStateOf(emptyList<String>()) }
     var loadFailed by remember { mutableStateOf(false) }
     if (reset && stored.isEmpty()) {
-        LaunchedEffect(Unit) {
-            try { stored = loadPrompts() }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { loadFailed = true }
+        LaunchedEffect(action) {
+            withContext(Dispatchers.Main.immediate) {
+                try {
+                    val prompts = loadPrompts()
+                    ensureActive()
+                    stored = prompts
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { ensureActive(); loadFailed = true }
+            }
         }
         Column(modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(if (loadFailed) R.string.recovery_load_failed else R.string.recovery_loading))

@@ -571,6 +571,7 @@ internal object VaultBackupEngine {
         store: VaultStore,
         backend: VaultBackupBackend,
         password: CharArray,
+        generation: Long = store.lockGeneration,
         progress: (String) -> Unit,
     ): VaultBackupRestoreResult = withContext(Dispatchers.IO) {
         val jobContext = coroutineContext
@@ -653,9 +654,8 @@ internal object VaultBackupEngine {
                     Files.move(stagedPb.toPath(), destPb.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                     stagedFiles += destPb
                 }
-                VaultCrypto.atomicWrite(store.configFile(), keysetBytes)
-                store.syncDirectory()
-                store.adoptUnlockedSession(unlocked)
+                check()
+                store.installNew(generation, keysetBytes, unlocked)
                 backupSession = null // Ownership transferred to store.
                 VaultBackupRestoreResult(restored = stagedEntries.size, skippedDuplicates = 0, mergedIntoExisting = false)
             } finally {

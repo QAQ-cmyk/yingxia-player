@@ -54,6 +54,7 @@
     <string name="notice_need_regrant_all">These videos need access granted again before playback.</string>
     <string name="notice_skipped_inaccessible">Skipped videos that need access granted again.</string>
     <string name="hidden_banner_hint">Hidden videos are only removed from YingXia lists; the files stay on your phone. Tap items to unhide.</string>
+    <string name="library_search_short">Search</string>
     <string name="search_placeholder">Search videos or folders</string>
     <string name="search_clear">Clear search</string>
 
@@ -71,7 +72,7 @@
     <string name="section_favorites">Favorites</string>
     <string name="section_folder_videos">Videos in folder</string>
     <string name="section_my_videos">My Videos</string>
-    <string name="filter_all_videos">All videos</string>
+    <string name="filter_all_videos">All</string>
     <string name="filter_in_progress">In progress</string>
     <string name="action_refresh_videos">Refresh videos</string>
     <string name="action_sort">Sort</string>
@@ -709,4 +710,14 @@
     <string name="space_sync_vault_cold_ok">Verified &amp; cold-backed up %1$d vault ciphertext blobs</string>
     <string name="space_sync_vault_restore_ok">Verified &amp; restored %1$d encrypted videos from server</string>
     <string name="space_sync_failed">Sync failed; check server connection or passphrase</string>
+    <string name="filter_unwatched">Unwatched</string>
+    <string name="empty_unwatched_title">No unwatched videos</string>
+    <string name="empty_unwatched_desc">Videos without playback history appear here.</string>
+    <string name="player_jump_time">Jump to time</string>
+    <string name="player_jump_help">Enter seconds, mm:ss or h:mm:ss. Video length is %1$s.</string>
+    <string name="player_jump_input">Time</string>
+    <string name="player_jump_invalid">Enter a valid time within this video.</string>
+    <string name="player_jump_confirm">Jump</string>
+    <string name="player_jump_back">Back 10 s</string>
+    <string name="player_jump_forward">Ahead 10 s</string>
 </resources>

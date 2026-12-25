@@ -871,7 +871,7 @@ private class VaultBackupTreeContract(private val defaultInitialUri: Uri) : Acti
             Text(video.displayTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             Text(
                 if (indent) "${durationText(video.durationMs)} · ${fileSize(video.sizeBytes)}"
-                else "${video.folder} · ${durationText(video.durationMs)} · ${fileSize(video.sizeBytes)}",
+                else "${video.folderLabel()} · ${durationText(video.durationMs)} · ${fileSize(video.sizeBytes)}",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
