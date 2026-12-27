@@ -70,7 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,6 +82,8 @@ import cn.yingxia.player.core.*
 import cn.yingxia.player.data.mediaPermissions
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class LocalDocumentContract(private val mime: String) : ActivityResultContract<Unit, Uri?>() {
     override fun createIntent(context: Context, input: Unit) = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -311,11 +312,17 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
             else -> videos
         }
     }
-    val searchMatched = remember(current, query) {
-        if (query.isBlank()) current else current.filter { matchesLibraryQuery(it.displayTitle(), it.name, it.folder, query) }
+    val sorted = remember(current, effectiveOrder) { effectiveOrder.apply(current) }
+    val term = query.trim()
+    val manual = stringResource(R.string.media_manual_folder)
+    val shared = stringResource(R.string.media_shared_folder)
+    val searchMatched = remember(sorted, term, manual, shared) {
+        if (term.isEmpty()) sorted else sorted.filter {
+            it.matchesSearch(term, manual, shared)
+        }
     }
-    val visible = remember(searchMatched, effectiveOrder, filter, page, tab) {
-        val filtered = if (tab == 0 && page.isEmpty()) {
+    val visible = remember(searchMatched, filter, page, tab) {
+        if (tab == 0 && page.isEmpty()) {
             when (filter) {
                 2 -> searchMatched.filter { it.positionMs > 0 && it.durationMs - it.positionMs > 5000 }
                 1 -> searchMatched.filter { it.favorite }
@@ -324,7 +331,6 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                 else -> searchMatched
             }
         } else searchMatched
-        effectiveOrder.apply(filtered)
     }
 
     LaunchedEffect(visible) {
@@ -526,31 +532,34 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
                                             onOrder = { scope.launch { vm.graph.settings.setSort(it) } },
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                         )
-                                        BookmarksPage(vm, videos, bookmarks, searchFilter = query)
+                                        BookmarksPage(vm, sorted, bookmarks, searchFilter = term, sortByVideo = true)
                                     } else {
-                                        VideoGrid(
-                                            vm = vm,
-                                            items = visible,
-                                            totalMatchingCount = searchMatched.size,
-                                            access = access,
-                                            scanning = scanning,
-                                            error = scanError,
-                                            order = effectiveOrder,
-                                            onOrder = { next ->
-                                                if (isHistoryView) onHistoryOrder(next) else scope.launch { vm.graph.settings.setSort(next) }
-                                            },
-                                            query = query,
-                                            selected = selected,
-                                            onSelect = { selected = it },
-                                            listKind = listKind,
-                                            filter = filter,
-                                            onFilter = { selected = emptySet(); onFilter(it) },
-                                            showFilterPills = currentScreen == "tab0",
-                                            requestAccess = requestAccess,
-                                            importFile = importFile,
-                                            onFileAction = { video, move -> moving = move; fileItems = listOf(video) },
-                                            onRename = { renaming = it },
-                                        )
+                                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                                            VideoGrid(
+                                                useRows = useVideoRows(maxWidth.value, LocalDensity.current.fontScale),
+                                                vm = vm,
+                                                items = visible,
+                                                totalMatchingCount = searchMatched.size,
+                                                access = access,
+                                                scanning = scanning,
+                                                error = scanError,
+                                                order = effectiveOrder,
+                                                onOrder = { next ->
+                                                    if (isHistoryView) onHistoryOrder(next) else scope.launch { vm.graph.settings.setSort(next) }
+                                                },
+                                                query = term,
+                                                selected = selected,
+                                                onSelect = { selected = it },
+                                                listKind = listKind,
+                                                filter = filter,
+                                                onFilter = { selected = emptySet(); onFilter(it) },
+                                                showFilterPills = currentScreen == "tab0",
+                                                requestAccess = requestAccess,
+                                                importFile = importFile,
+                                                onFileAction = { video, move -> moving = move; fileItems = listOf(video) },
+                                                onRename = { renaming = it },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -753,10 +762,19 @@ class LocalDocumentContract(private val mime: String) : ActivityResultContract<U
 }
 
 // Virtual folders are localized when displayed, even for files imported before a language change.
-@Composable internal fun VideoItem.folderLabel(): String = when {
-    folderKey == "documents" && source == "document" -> stringResource(R.string.media_manual_folder)
-    folderKey == "documents" && source == "share" -> stringResource(R.string.media_shared_folder)
+@Composable internal fun VideoItem.folderLabel(): String =
+    folderLabel(stringResource(R.string.media_manual_folder), stringResource(R.string.media_shared_folder))
+
+private fun VideoItem.folderLabel(manual: String, shared: String): String = when {
+    folderKey == "documents" && source == "document" -> manual
+    folderKey == "documents" && source == "share" -> shared
     else -> folder
+}
+
+internal fun VideoItem.matchesSearch(term: String, manual: String, shared: String): Boolean {
+    val label = folderLabel(manual, shared)
+    return matchesLibraryQuery(displayTitle(), name, label, term) ||
+        (folder != label && matchesLibraryQuery("", "", folder, term))
 }
 
 @Composable private fun LibraryToolbar(
@@ -947,7 +965,12 @@ private object ResponsiveVideoGridCells : GridCells {
     }
 }
 
+// Reserve room for a readable title next to the 48 dp overflow button on each card.
+internal fun useVideoRows(widthDp: Float, fontScale: Float): Boolean =
+    widthDp < 32f + 12f + 2 * (48f + 78f * fontScale.coerceAtLeast(1f))
+
 @Composable private fun VideoGrid(
+    useRows: Boolean,
     vm: AppViewModel,
     items: List<VideoItem>,
     totalMatchingCount: Int,
@@ -969,13 +992,13 @@ private object ResponsiveVideoGridCells : GridCells {
     onRename: (VideoItem) -> Unit,
 ) {
     var sortMenu by remember { mutableStateOf(false) }
-    val context = LocalContext.current // Hoisted outside LazyVerticalGrid!
+    val context = LocalContext.current
     val hidden = listKind == "hidden"
     val history = listKind == "history"
     val selecting = selected.isNotEmpty()
 
     LazyVerticalGrid(
-        columns = ResponsiveVideoGridCells,
+        columns = if (useRows) GridCells.Fixed(1) else ResponsiveVideoGridCells,
         modifier = Modifier.fillMaxSize().testTag("video-grid"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 84.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1060,6 +1083,7 @@ private object ResponsiveVideoGridCells : GridCells {
         }
         items(items, key = { it.id.value }, contentType = { "video-card" }) { video ->
             VideoCard(
+                useRows = useRows,
                 context = context,
                 video = video,
                 isSelected = { video.id in selected },
@@ -1096,24 +1120,30 @@ private object ResponsiveVideoGridCells : GridCells {
     }
 }
 
+private data class ThumbnailKey(
+    val uri: String, val source: String, val addedAt: Long, val sizeBytes: Long, val durationMs: Long,
+)
+
 private object LocalVideoThumbnails {
+    private val decoders = Semaphore(2)
     private val maxKb = (Runtime.getRuntime().maxMemory() / 1024 / 10).toInt().coerceAtLeast(4096)
-    private val cache = object : android.util.LruCache<String, android.graphics.Bitmap>(maxKb) {
-        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int =
+    private val cache = object : android.util.LruCache<ThumbnailKey, android.graphics.Bitmap>(maxKb) {
+        override fun sizeOf(key: ThumbnailKey, value: android.graphics.Bitmap): Int =
             (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
-    fun peek(uri: String): android.graphics.Bitmap? = cache.get(uri)
+    fun peek(key: ThumbnailKey) = cache.get(key)
+    fun forget(key: ThumbnailKey) { cache.remove(key) }
 
-    suspend fun load(context: Context, uriString: String): android.graphics.Bitmap? {
-        cache.get(uriString)?.let { return it }
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun load(context: Context, key: ThumbnailKey): android.graphics.Bitmap? = decoders.withPermit {
+        cache.get(key)?.let { return@withPermit it }
+        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             ensureActive()
-            cache.get(uriString)?.let { return@withContext it }
-            val bmp = decode(context, Uri.parse(uriString))
-            if (bmp != null) cache.put(uriString, bmp)
-            bmp
+            decode(context, Uri.parse(key.uri))
         }
+        // Only publish on return to the caller, after cancellation has been checked.
+        if (bmp != null) cache.put(key, bmp)
+        bmp
     }
 
     private fun decode(context: Context, uri: Uri): android.graphics.Bitmap? {
@@ -1139,24 +1169,25 @@ private object LocalVideoThumbnails {
 }
 
 @Composable fun Thumbnail(video: VideoItem, modifier: Modifier = Modifier, context: Context = LocalContext.current) {
-    val initial: ImageBitmap? = remember(video.uri) {
-        if (video.accessible && video.source != "ktor-remote") LocalVideoThumbnails.peek(video.uri)?.asImageBitmap() else null
+    val key = ThumbnailKey(video.uri, video.source, video.addedAt, video.sizeBytes, video.durationMs)
+    val allowed = video.accessible && video.source != "ktor-remote"
+    var bitmap by remember(key, allowed) {
+        mutableStateOf(if (allowed) LocalVideoThumbnails.peek(key)?.asImageBitmap() else null)
     }
-    var bitmap by remember(video.uri) { mutableStateOf(initial) }
-    if (bitmap == null && video.accessible && video.source != "ktor-remote") {
-        LaunchedEffect(video.uri) {
-            bitmap = LocalVideoThumbnails.load(context, video.uri)?.asImageBitmap()
-        }
+    LaunchedEffect(key, allowed) {
+        if (!allowed) LocalVideoThumbnails.forget(key)
+        else if (bitmap == null) bitmap = LocalVideoThumbnails.load(context, key)?.asImageBitmap()
     }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
         Icon(Icons.Outlined.Movie, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .2f), modifier = Modifier.size(26.dp))
         bitmap?.let { img ->
-            Image(bitmap = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Image(bitmap = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().testTag("thumbnail-image"))
         }
     }
 }
 
 @Composable private fun VideoCard(
+    useRows: Boolean,
     context: Context,
     video: VideoItem,
     isSelected: () -> Boolean,
@@ -1185,31 +1216,38 @@ private object LocalVideoThumbnails {
             .testTag("video-${video.id.value}")
             .semantics { if (selecting || hidden) stateDescription = selectedState },
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
-            Thumbnail(video, context = context)
-            Surface(color = Color.Black.copy(alpha = .6f), shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
-                Text(durationText(video.durationMs), Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-            }
-            if (selecting || hidden) {
-                Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
-                    Surface(color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = .45f), shape = CircleShape, modifier = Modifier.size(22.dp)) {
-                        if (selected) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(3.dp))
-                        else Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = Color.White, modifier = Modifier.padding(2.dp))
-                    }
+        val cover: @Composable (Modifier) -> Unit = { coverModifier ->
+            Box(coverModifier.aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
+                Thumbnail(video, context = context)
+                Surface(color = Color.Black.copy(alpha = .6f), shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                    Text(durationText(video.durationMs), Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
-            } else if (video.favorite) {
-                Icon(
-                    Icons.Filled.FilledFavorite,
-                    stringResource(R.string.action_unfavorite),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(15.dp).clickable(onClick = onFavorite),
-                )
+                if (selecting || hidden) {
+                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                        Surface(color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = .45f), shape = CircleShape, modifier = Modifier.size(22.dp)) {
+                            if (selected) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(3.dp))
+                            else Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = Color.White, modifier = Modifier.padding(2.dp))
+                        }
+                    }
+                } else if (video.favorite) {
+                    Icon(
+                        Icons.Filled.FilledFavorite,
+                        stringResource(R.string.action_unfavorite),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(15.dp).clickable(onClick = onFavorite),
+                    )
+                }
+                WatchProgress(video, Modifier.align(Alignment.BottomCenter))
             }
-            WatchProgress(video, Modifier.align(Alignment.BottomCenter))
         }
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!useRows) cover(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().padding(top = if (useRows) 0.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (useRows) {
+                cover(Modifier.fillMaxWidth(.30f))
+                Spacer(Modifier.width(10.dp))
+            }
             Column(Modifier.weight(1f)) {
-                Text(video.displayTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(video.displayTitle(), maxLines = if (useRows) 2 else 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(
                     if (!video.accessible) stringResource(R.string.status_regrant_needed) else "${video.folderLabel()} · ${fileSize(video.sizeBytes)}",
                     maxLines = 1,
@@ -1776,19 +1814,30 @@ private object LocalVideoThumbnails {
     Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
 }
 
-@Composable private fun BookmarksPage(vm: AppViewModel, videos: List<VideoItem>, bookmarks: List<Bookmark>, searchFilter: String = "") {
+@Composable private fun BookmarksPage(vm: AppViewModel, videos: List<VideoItem>, bookmarks: List<Bookmark>, searchFilter: String = "", sortByVideo: Boolean = false) {
     val context = LocalContext.current
-    val byId = remember(videos) { videos.associateBy { it.id } }
     val scope = rememberCoroutineScope()
     var edit by remember { mutableStateOf<Bookmark?>(null) }
     var note by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<Bookmark?>(null) }
     val untitled = stringResource(R.string.bookmark_untitled)
-    val visibleBookmarks = remember(bookmarks, byId, searchFilter) {
-        bookmarks.mapNotNull { bookmark -> byId[bookmark.videoId]?.let { bookmark to it } }
-            .filter { (bm, vid) ->
-                searchFilter.isBlank() || bm.note.contains(searchFilter, ignoreCase = true) || matchesLibraryQuery(vid.displayTitle(), vid.name, vid.folder, searchFilter)
+    val manual = stringResource(R.string.media_manual_folder)
+    val shared = stringResource(R.string.media_shared_folder)
+    val rows = remember(bookmarks, videos, sortByVideo) {
+        if (sortByVideo) {
+            val groups = bookmarks.groupBy { it.videoId }
+            buildList {
+                for (video in videos) groups[video.id]?.forEach { add(it to video) }
             }
+        } else {
+            val byId = videos.associateBy { it.id }
+            bookmarks.mapNotNull { bookmark -> byId[bookmark.videoId]?.let { bookmark to it } }
+        }
+    }
+    val visibleBookmarks = remember(rows, searchFilter, manual, shared) {
+        if (searchFilter.isBlank()) rows else rows.filter { (bm, vid) ->
+            bm.note.contains(searchFilter, ignoreCase = true) || vid.matchesSearch(searchFilter, manual, shared)
+        }
     }
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (visibleBookmarks.isEmpty()) item(key = "bm-empty", contentType = "empty") { EmptyState(stringResource(R.string.bookmarks_empty_title), stringResource(R.string.bookmarks_empty_desc)) }

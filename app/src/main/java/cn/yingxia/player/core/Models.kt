@@ -19,11 +19,13 @@ fun VideoItem.displayTitle(): String = displayName?.trim()?.ifEmpty { null } ?: 
 fun quarterTurn(degrees: Int) = ((degrees % 360) + 360) % 360 / 90 * 90
 /** Substring match, plus pinyin initials such as “pjh” for 啤酒花. */
 fun matchesLibraryQuery(title: String, name: String, folder: String, query: String): Boolean {
-    if (query.isBlank()) return true
-    if (listOf(title, name, folder).any { it.contains(query, ignoreCase = true) }) return true
-    val needle = query.filter { it.isLetterOrDigit() }.lowercase()
-    if (needle.isEmpty()) return false
-    return listOf(title, name).any { PinyinInitials.of(it).contains(needle) }
+    val term = query.trim()
+    if (term.isEmpty() || title.contains(term, true) || name.contains(term, true) || folder.contains(term, true)) return true
+    // Initials only produce Latin letters. Avoid transliterating every item for a Chinese query.
+    val needle = term.filter { it.isLetterOrDigit() }.lowercase()
+    if (needle.isEmpty() || needle.any { it !in 'a'..'z' }) return false
+    return PinyinInitials.of(title).contains(needle) || PinyinInitials.of(name).contains(needle) ||
+        PinyinInitials.of(folder).contains(needle)
 }
 data class Bookmark(val id: Long, val videoId: VideoId, val positionMs: Long, val note: String)
 data class SubtitleAttachment(val uri: String, val name: String, val mimeType: String)

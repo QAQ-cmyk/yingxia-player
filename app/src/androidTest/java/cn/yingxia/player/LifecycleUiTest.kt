@@ -31,6 +31,46 @@ class LifecycleUiTest {
         ui.onNodeWithTag("library-search").assertTextContains("")
     }
 
+    @Test fun bookmarkSearchAndSortFollowTheSelectedVideoOrder() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val context = instrument.targetContext
+        val graph = (context.applicationContext as YingXiaApplication).graph
+        val originalOrder = graph.settings.settings.first().sort
+        val directory = File(context.filesDir, "test-media").apply { mkdirs() }
+        val files = mutableListOf<File>()
+        val videos = mutableListOf<VideoItem>()
+        try {
+            for (prefix in listOf("Alpha", "Zulu")) {
+                val file = File.createTempFile(prefix, ".mp4", directory)
+                files.add(file)
+                instrument.context.assets.open("fixture.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixture-provider", file)
+                val video = graph.repository.importVideo(uri.toString())
+                videos.add(video)
+                graph.repository.saveBookmark(video.id, 1000, "CheckOrder-$prefix")
+            }
+            ui.onNodeWithTag("nav-0").performClick()
+            ui.onNodeWithTag("filter-pill-3").performScrollTo().performClick()
+            ui.onNodeWithTag("library-search").performTextInput("  CheckOrder  ")
+            ui.onNodeWithTag("library-search").performImeAction()
+            fun checkOrder(label: Int, first: String, second: String) {
+                ui.onNodeWithContentDescription(context.getString(R.string.action_sort)).performClick()
+                ui.onNodeWithText(context.getString(label)).performClick()
+                ui.waitUntil(10_000) {
+                    val a = ui.onAllNodesWithText("CheckOrder-$first").fetchSemanticsNodes().singleOrNull()
+                    val b = ui.onAllNodesWithText("CheckOrder-$second").fetchSemanticsNodes().singleOrNull()
+                    a != null && b != null && a.boundsInRoot.top < b.boundsInRoot.top
+                }
+            }
+            checkOrder(R.string.sort_name_asc, "Alpha", "Zulu")
+            checkOrder(R.string.sort_name_desc, "Zulu", "Alpha")
+        } finally {
+            graph.settings.setSort(originalOrder)
+            videos.forEach { graph.repository.forgetEncryptedSource(it) }
+            files.forEach { it.delete() }
+        }
+    }
+
     @Test fun unwatchedFilterAndJumpPanelPreservePauseAndPrivacy() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext
