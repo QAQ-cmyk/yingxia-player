@@ -83,7 +83,11 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
 @Composable fun PlayerPage(vm: PlayerUiSession, state: PlaybackState, settings: UserSettings, onLockVault: (() -> Unit)? = null) {
     val activity = LocalActivity.current ?: return
     val context = LocalContext.current
-    val fullscreen = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var immersive by rememberSaveable { mutableStateOf(false) }
+    val fullscreen = immersive || landscape
+    val ratio by vm.player.aspectRatio.collectAsStateWithLifecycle()
+    val portraitVideo = ratio < 1f
     var controls by rememberSaveable { mutableStateOf(true) }
     var locked by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable(state.video?.id?.value) { mutableStateOf<String?>(null) }
@@ -130,9 +134,19 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
         }
     }
     val touchExploration = (activity.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
-    val toggleFull = {
-        activity.requestedOrientation = if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    fun enterFull(portrait: Boolean) {
+        immersive = true
+        activity.requestedOrientation = if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
+    val toggleFull: () -> Unit = {
+        if (fullscreen) {
+            immersive = false
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else enterFull(portraitVideo)
+    }
+    val portraitQueue = fullscreen && !landscape && state.queue.size > 1
+    val canSwipe = portraitQueue && zoom <= 1.01f
     BackHandler {
         if (fullscreen) { locked = false; toggleFull() } else close()
     }
@@ -165,7 +179,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
         }
     }
     LaunchedEffect(state.video?.id) { preview = null; controls = true; locked = false; activeSegment = 0 }
-    LaunchedEffect(controls, state.isPlaying, sheet, preview, touchExploration) {
+    LaunchedEffect(controls, state.isPlaying, sheet, preview, touchExploration, video.id, fullscreen, landscape) {
         if (controls && state.isPlaying && sheet == null && preview == null && !touchExploration) { delay(4000); controls = false }
     }
     LaunchedEffect(feedback) { if (feedback != null) { delay(1000); feedback = null } }
@@ -179,6 +193,8 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                 key(video.id) {
                     AndroidView(factory = { PlayerGestureView(it) }, modifier = Modifier.fillMaxSize(), update = { view ->
                         view.snapshot = { latestState }; view.fullscreen = fullscreen; view.locked = shielded; view.holdSpeed = settings.holdSpeed
+                        view.swipeToSwitch = canSwipe
+                        view.switchVideo = playRelative
                         view.zoom = zoom; view.panX = panX; view.panY = panY
                         view.onTransform = { next, x, y -> zoom = next; panX = x; panY = y }
                         view.command = vm::command; view.tap = { controls = !controls }; view.preview = { preview = it }
@@ -262,10 +278,17 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (!state.recordHistory) Icon(Icons.Outlined.VisibilityOff, stringResource(R.string.action_watch_without_history), tint = Color.White, modifier = Modifier.padding(end = 4.dp).size(17.dp))
-                        if (fullscreen && state.queue.size > 1) {
+                        if (landscape && state.queue.size > 1) {
                             PlayerIcon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), { playRelative(-1) }, size = 20)
                             PlayerIcon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), { playRelative(1) }, size = 20)
                         }
+                        // Inline fullscreen follows the clip. The adjacent shortcut offers the other orientation.
+                        val toPortrait = if (fullscreen) landscape else !portraitVideo
+                        PlayerIcon(
+                            if (fullscreen) Icons.Outlined.ScreenRotation else if (toPortrait) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+                            stringResource(if (toPortrait) R.string.player_portrait_full else R.string.player_landscape_full),
+                            { enterFull(toPortrait) }, modifier = Modifier.testTag("rotate-screen"), size = 21,
+                        )
                         Surface(
                             onClick = { sheet = "speed" },
                             shape = CircleShape,
@@ -277,6 +300,20 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                             }
                         }
                         PlayerIcon(Icons.Outlined.MoreHoriz, stringResource(R.string.player_tools), { sheet = "tools" }, size = 21)
+                    }
+                }
+                if (portraitQueue && chrome) {
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 62.dp)
+                            .background(Color.Black.copy(alpha = .52f), CircleShape),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlayerIcon(Icons.Outlined.SkipPrevious, stringResource(R.string.player_previous), { playRelative(-1) }, size = 21)
+                        if (canSwipe) Text(
+                            stringResource(R.string.player_swipe_hint), color = Color.White, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 192.dp),
+                        )
+                        PlayerIcon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), { playRelative(1) }, size = 21)
                     }
                 }
                 FrameVisibility(
@@ -315,7 +352,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                         PlayerIcon(if (fullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen, stringResource(if (fullscreen) R.string.player_exit_fullscreen else R.string.player_fullscreen), toggleFull, size = 21)
                     }
                 }
-                if (fullscreen || settings.touchGuard || locked) Column(Modifier.align(Alignment.CenterStart).padding(start = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (fullscreen || settings.touchGuard || locked) Column(Modifier.align(Alignment.CenterStart).then(edge).padding(start = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     PlayerIcon(
                         if (shielded) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                         stringResource(if (shielded) R.string.player_unlock_screen else R.string.player_lock_screen),

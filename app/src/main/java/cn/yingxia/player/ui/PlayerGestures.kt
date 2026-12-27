@@ -17,6 +17,8 @@ import kotlin.math.hypot
 internal class PlayerGestureView(context: Context) : View(context) {
     var snapshot: () -> PlaybackState = { PlaybackState() }
     var fullscreen = false
+    var swipeToSwitch = false
+    var switchVideo: (Int) -> Unit = {}
     var locked = false
     var holdSpeed = 2f
     var zoom = 1f
@@ -84,7 +86,8 @@ internal class PlayerGestureView(context: Context) : View(context) {
                 val threshold = dragSlop()
                 if (mode == GestureMode.PENDING && (abs(dx) > threshold || abs(dy) > threshold)) { moved = true; handler.removeCallbacks(hold) }
                 if (mode == GestureMode.PENDING && moved) {
-                    mode = chooseDrag(dx, dy, threshold, fullscreen, downX < width / 2f)
+                    val center = downX in width * .24f..width * .76f
+                    mode = chooseDrag(dx, dy, threshold, fullscreen, downX < width / 2f, swipeToSwitch && center)
                     if (mode == GestureMode.BRIGHTNESS || mode == GestureMode.VOLUME) vertical(mode, 0f, true)
                 }
                 when (mode) {
@@ -114,6 +117,10 @@ internal class PlayerGestureView(context: Context) : View(context) {
                 handler.removeCallbacks(hold)
                 when (mode) {
                     GestureMode.SEEK -> { preview(null); command(PlayerCommand.Seek(target)) }
+                    GestureMode.SWITCH_VIDEO -> if (swipeToSwitch) {
+                        val step = swipeStep(event.x - downX, event.y - downY, height, resources.displayMetrics.density)
+                        if (step != 0) switchVideo(step)
+                    }
                     GestureMode.BOOST -> command(PlayerCommand.EndBoost)
                     GestureMode.PINCH -> Unit
                     GestureMode.PENDING -> if (!moved) {

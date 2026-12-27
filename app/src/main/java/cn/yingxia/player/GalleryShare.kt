@@ -45,12 +45,12 @@ internal fun Intent.galleryShare(
     packageName: String,
     invalidMessage: String = "No readable local videos received. Select videos in your gallery and share them to YingXia.",
 ): GalleryShare? {
-    if (action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE) ||
+    if (action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE) ||
         flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
     ) return null
     val invalid = GalleryShare(error = invalidMessage)
     val acceptedType = type == null ||
-        type.equals("*/*", ignoreCase = true) ||
+        (action != Intent.ACTION_VIEW && type.equals("*/*", ignoreCase = true)) ||
         type?.startsWith("video/", ignoreCase = true) == true
     if (!acceptedType) return invalid
     return try {
@@ -63,7 +63,10 @@ internal fun Intent.galleryShare(
             }
             return true
         }
-        if (action == Intent.ACTION_SEND) {
+        if (action == Intent.ACTION_VIEW) {
+            // Only the requested document is playable. Never follow unrelated extras or ClipData.
+            addUri(data ?: return invalid)
+        } else if (action == Intent.ACTION_SEND) {
             val single = IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java)
                 ?: IntentCompat.getParcelableArrayListExtra(this, Intent.EXTRA_STREAM, Uri::class.java)
                     ?.takeIf { it.size == 1 }?.firstOrNull()

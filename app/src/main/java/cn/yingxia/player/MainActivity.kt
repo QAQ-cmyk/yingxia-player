@@ -32,7 +32,7 @@ class MainActivity : FragmentActivity() {
     private fun acceptShare(incoming: Intent) {
         incoming.galleryShare(packageName, AppLocale.str(this, R.string.share_error_invalid))?.let { share ->
             if (incoming === intent) setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
-            model.receiveShare(share)
+            model.receiveShare(share, openDirectly = incoming.action == Intent.ACTION_VIEW)
         }
     }
     override fun onResume() { super.onResume(); model.refresh() }

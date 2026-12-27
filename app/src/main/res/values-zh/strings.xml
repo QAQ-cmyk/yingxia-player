@@ -184,6 +184,9 @@
     <string name="player_play">播放</string>
     <string name="player_resume_play">继续播放</string>
     <string name="player_exit_fullscreen">退出全屏</string>
+    <string name="player_portrait_full">竖屏全屏</string>
+    <string name="player_landscape_full">横屏全屏</string>
+    <string name="player_swipe_hint">在画面中间上下滑动切换</string>
     <string name="player_fullscreen">全屏</string>
     <string name="player_unlock_screen">解除锁定</string>
     <string name="player_lock_screen">锁定屏幕</string>

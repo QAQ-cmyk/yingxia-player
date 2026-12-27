@@ -71,6 +71,62 @@ class LifecycleUiTest {
         }
     }
 
+    @Test fun portraitQueueSwipesAndRotationKeepTheSameSession() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val context = instrument.targetContext
+        val graph = (context.applicationContext as YingXiaApplication).graph
+        val directory = File(context.filesDir, "test-media").apply { mkdirs() }
+        val files = mutableListOf<File>()
+        val videos = mutableListOf<VideoItem>()
+        try {
+            repeat(2) {
+                val file = File.createTempFile("Portrait", ".mp4", directory)
+                files.add(file)
+                instrument.context.assets.open("fixture.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixture-provider", file)
+                videos.add(graph.repository.importVideo(uri.toString()))
+            }
+            val player = graph.player
+            player.execute(PlayerCommand.Open(videos[0].id, videos.map { it.id }, 1000, false)).getOrThrow()
+            ui.waitUntil(15000) { player.state.value.isPlaying }
+            player.execute(PlayerCommand.Pause).getOrThrow()
+            fun button(label: Int) = ui.onNodeWithContentDescription(context.getString(label))
+            button(R.string.player_portrait_full).performClick()
+            button(R.string.player_exit_fullscreen).assertIsDisplayed()
+            assertFalse(player.state.value.isPlaying)
+            val frame = ui.onNodeWithTag("player-frame")
+            frame.performTouchInput {
+                down(center)
+                moveTo(center.copy(y = height * .25f))
+                cancel()
+            }
+            ui.waitForIdle()
+            assertEquals(videos[0].id, player.state.value.video?.id)
+            frame.performTouchInput { swipeUp(startY = height * .7f, endY = height * .3f) }
+            ui.waitUntil(15000) { player.state.value.video?.id == videos[1].id && player.state.value.isPlaying }
+            frame.performTouchInput { swipeDown(startY = height * .3f, endY = height * .7f) }
+            ui.waitUntil(15000) { player.state.value.video?.id == videos[0].id && player.state.value.isPlaying }
+            player.execute(PlayerCommand.Pause).getOrThrow()
+            button(R.string.player_landscape_full).performClick()
+            ui.waitUntil(8000) {
+                ui.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            }
+            button(R.string.player_portrait_full).performClick()
+            ui.waitUntil(8000) {
+                ui.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            }
+            button(R.string.player_exit_fullscreen).performClick()
+            button(R.string.player_fullscreen).assertIsDisplayed()
+            assertEquals(videos[0].id, player.state.value.video?.id)
+            assertFalse(player.state.value.isPlaying)
+            assertFalse(player.state.value.recordHistory)
+        } finally {
+            graph.player.execute(PlayerCommand.Close)
+            videos.forEach { graph.repository.forgetEncryptedSource(it) }
+            files.forEach { it.delete() }
+        }
+    }
+
     @Test fun unwatchedFilterAndJumpPanelPreservePauseAndPrivacy() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext

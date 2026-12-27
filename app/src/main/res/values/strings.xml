@@ -184,6 +184,9 @@
     <string name="player_play">Play</string>
     <string name="player_resume_play">Resume</string>
     <string name="player_exit_fullscreen">Exit fullscreen</string>
+    <string name="player_portrait_full">Portrait fullscreen</string>
+    <string name="player_landscape_full">Landscape fullscreen</string>
+    <string name="player_swipe_hint">Swipe up or down in the center</string>
     <string name="player_fullscreen">Fullscreen</string>
     <string name="player_unlock_screen">Unlock screen</string>
     <string name="player_lock_screen">Lock screen</string>

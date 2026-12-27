@@ -188,10 +188,20 @@ object PlaybackRules {
     }
 }
 
-enum class GestureMode { PENDING, SEEK, BRIGHTNESS, VOLUME, BOOST, DOUBLE_TAP, PINCH }
-fun chooseDrag(dx: Float, dy: Float, slop: Float, fullscreen: Boolean, leftSide: Boolean): GestureMode {
+enum class GestureMode { PENDING, SEEK, SWITCH_VIDEO, BRIGHTNESS, VOLUME, BOOST, DOUBLE_TAP, PINCH }
+fun chooseDrag(dx: Float, dy: Float, slop: Float, fullscreen: Boolean, leftSide: Boolean, switchZone: Boolean = false): GestureMode {
     if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) return GestureMode.SEEK
     if (fullscreen && kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f)
-        return if (leftSide) GestureMode.BRIGHTNESS else GestureMode.VOLUME
+        return when {
+            switchZone -> GestureMode.SWITCH_VIDEO
+            leftSide -> GestureMode.BRIGHTNESS
+            else -> GestureMode.VOLUME
+        }
     return GestureMode.PENDING
+}
+
+internal fun swipeStep(dx: Float, dy: Float, heightPx: Int, density: Float): Int {
+    if (kotlin.math.abs(dy) < maxOf(56f * density, heightPx * .1f) ||
+        kotlin.math.abs(dy) <= kotlin.math.abs(dx) * 1.2f) return 0
+    return if (dy < 0) 1 else -1
 }

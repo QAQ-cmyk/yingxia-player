@@ -221,6 +221,8 @@ class Media3Controller(private val context: Context, private val repository: Vid
         val speed = state.value.baseSpeed
         isClosing = true
         surfacePlayer.stop()
+        // Do not let the previous clip decide the new fullscreen orientation while buffering.
+        aspectRatio.value = if (video.width > 0 && video.height > 0) video.width.toFloat() / video.height else 16f / 9f
         mutableState.value = PlaybackState(video, safeQueue, durationMs = video.durationMs, baseSpeed = speed, effectiveSpeed = speed, repeatMode = mode, buffering = true, recordHistory = recordHistory)
         val customSource = source?.invoke(video)
         if (customSource != null) surfacePlayer.setMediaSource(customSource) else surfacePlayer.setMediaItem(mediaItem(video))

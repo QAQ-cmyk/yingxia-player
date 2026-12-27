@@ -23,6 +23,8 @@
 
 ## Try It in 5 Seconds (Zero Library Permissions Needed)
 
+**Open from a file manager (preview)** Select a local video and choose **Open with → YingXia**. Playback starts from the beginning without saving history. Choose **Always** if Android offers it. If a gallery uses its own player, use the file manager or the share menu below.
+
 Open any video in your Android gallery, tap **Share → YingXia**, and choose:
 - **Watch without history** — plays from the beginning without touching your resume point or watch history.
 - **Move to Encrypted Vault** — saves an AES-256-GCM encrypted copy straight into the local vault (you decide whether to keep or remove the original).
@@ -65,6 +67,8 @@ Deep dive: [docs/VAULT_ARCHITECTURE.md](docs/VAULT_ARCHITECTURE.md) · [中文�
 
 ## Playback, Gestures & Local Library Features
 
+- **Portrait and landscape fullscreen (preview)** The bottom fullscreen button follows the video aspect ratio. Use the orientation button at the top to switch without losing your place, including in the vault.
+- **Swipe through the queue (preview)** In portrait fullscreen with multiple clips, swipe up in the center for the next clip or down for the previous one. The edges still control brightness and volume. Zooming in or locking the controls disables clip swipes.
 - **5-step long-press boost + live slide-to-switch**: Choose your preferred default hold speed (`1.5× / 2× / 2.5× / 3× / 4×`) right inside the player speed sheet or Settings — and **slide left or right while holding** to switch boost speeds on the fly with haptic feedback (release to restore; never slows down if already playing faster).
 - **Complete playback toolkit**: 8 remembered speeds (`0.25×`–`3×`), double-tap play/pause, swipe-to-seek preview, fullscreen brightness & volume gestures, pinch-to-zoom, crop black bars, **A–B segment loop**, **timestamped bookmarks with notes** (also inside the vault), **Watch without history**, sleep timer, and accidental-touch guard.
 - **Minimalist 2.0 UI**: Monochrome + Slate Blue palette, 3-tab navigation (`Library / Folders / Space`, auto `NavigationRail` on tablets), guaranteed 2-column vertical-scrolling video grid on portrait phones, cohesive Light/Dark portrait player, floating continue-watching capsule, and floating multi-select action island.

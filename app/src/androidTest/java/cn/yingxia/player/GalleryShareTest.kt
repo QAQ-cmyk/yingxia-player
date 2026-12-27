@@ -40,6 +40,47 @@ class GalleryShareTest {
         ui.activityRule.scenario.onActivity { it.startActivity(intent) }
     }
 
+    @Test fun viewOnlyAcceptsOneLocalVideoAndIgnoresExtraStreams() {
+        val video = Uri.parse("content://gallery/v/2")
+        fun view(uri: Uri?, type: String = "video/mp4") = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+        val request = view(video).putExtra(Intent.EXTRA_STREAM, Uri.parse("content://gallery/other"))
+        assertEquals(listOf(video), request.galleryShare(context.packageName)!!.uris)
+        assertNull(request.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY).galleryShare(context.packageName))
+        for (bad in listOf(
+            view(null), view(video, "image/jpeg"), view(video, "*/*"), view(Uri.parse("file:///media/a.mp4")),
+            view(Uri.parse("https://example.org/a.mp4")), view(Uri.parse("content://0@${context.packageName}.files/a.mp4")),
+        )) assertNotNull(bad.galleryShare(context.packageName)!!.error)
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun openWithResolvesPlaysWithoutHistoryAndRespectsHidden() = runBlocking {
+        val uri = fixture()
+        try {
+            val request = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").setPackage(context.packageName)
+            assertNotNull(request.resolveActivity(context.packageManager))
+            send(Intent(request))
+            ui.waitUntil(15000) { graph.player.state.value.isPlaying }
+            val state = graph.player.state.value
+            assertFalse(state.recordHistory)
+            assertEquals("share", state.video!!.source)
+            assertEquals(uri.toString(), state.video!!.uri)
+            assertEquals(1, state.queue.size)
+            graph.player.execute(PlayerCommand.Close).getOrThrow()
+            val imported = graph.repository.importVideo(uri.toString())
+            try {
+                graph.repository.setHidden(setOf(imported.id), true)
+                send(Intent(request))
+                val error = context.getString(R.string.media_error_hidden_import)
+                ui.waitUntil(8000) { ui.onAllNodesWithText(error, substring = true).fetchSemanticsNodes().isNotEmpty() }
+                assertNull(graph.player.state.value.video)
+            } finally { graph.repository.forgetEncryptedSource(imported) }
+        } finally {
+            graph.player.execute(PlayerCommand.Close)
+            resolver.delete(uri, null, null)
+        }
+        Unit
+    }
+
     @Test fun validatesPayloadAndDeduplicatesAcrossExtrasAndClip() {
         val video = Uri.parse("content://gallery/video/1")
         val base = Intent(Intent.ACTION_SEND).setType("video/mp4")

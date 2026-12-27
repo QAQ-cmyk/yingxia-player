@@ -28,7 +28,7 @@ class AppViewModel(val graph: AppGraph) : ViewModel() {
     internal val share = MutableStateFlow<GalleryShare?>(null)
     private var shareJob: Job? = null
 
-    internal fun receiveShare(incoming: GalleryShare) {
+    internal fun receiveShare(incoming: GalleryShare, openDirectly: Boolean = false) {
         dismissShare()
         if (graph.vault.state.value.busy || fileOperation.value.busy) {
             share.value = GalleryShare(error = str(R.string.share_error_busy))
@@ -37,6 +37,7 @@ class AppViewModel(val graph: AppGraph) : ViewModel() {
         if (graph.vault.state.value.visible) graph.vault.close()
         if (graph.player.state.value.isPlaying) command(PlayerCommand.Pause)
         share.value = incoming
+        if (openDirectly && incoming.error == null) useShare(forVault = false)
     }
 
     internal fun pauseSharePreparation() {
