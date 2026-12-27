@@ -2,6 +2,22 @@
 
 All notable changes to **YingXia Player (映匣)** are documented here.
 
+## [2.1.0] - 2026-12-27
+
+### Added
+- Portrait fullscreen, manual orientation switching and vertical queue swipes in the center of portrait fullscreen.
+- Local video playback via Android's Open with menu without recording history.
+- Jump to a timestamp by tapping elapsed time, filter unwatched videos and search folders by pinyin initials.
+
+### Changed
+- Search and import share a row. Narrow screens with large text use a single column.
+
+### Fixed
+- The seek bar and time preview now move together during a drag, even with controls hidden. Releasing seeks once and cancelling leaves playback unchanged, including in the vault.
+- Prevented stale requests from resuming playback after pausing or locking the vault. Cleared cached thumbnails when media access is revoked.
+
+---
+
 ## [2.0.4] - 2026-11-28
 
 ### Added

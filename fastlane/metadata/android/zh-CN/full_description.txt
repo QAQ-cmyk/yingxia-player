@@ -1,4 +1,4 @@
-映匣（YingXia Player）是一款仅 4.16 MB、开源、零联网权限、无广告的 Android 本地视频播放器，内置基于 AES-256-GCM 的真实流式加密视频保险箱。
+映匣（YingXia Player）是一款仅 4.18 MB、开源、零联网权限、无广告的 Android 本地视频播放器，内置基于 AES-256-GCM 的真实流式加密视频保险箱。
 
 不申请 INTERNET 与 ACCESS_NETWORK_STATE 权限，无账号、无云上传、无统计埋点，所有播放、搜索与加解密均在本机离线完成。
 

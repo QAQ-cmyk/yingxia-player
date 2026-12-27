@@ -1,0 +1,1 @@
+The seek bar now follows your finger when you drag on the video. Watch portrait videos in fullscreen, switch orientation, swipe through the queue, jump to a timestamp or open a video from your file manager. Added an Unwatched filter, improved small-screen layouts and fixed unintended playback after pausing or locking the vault.

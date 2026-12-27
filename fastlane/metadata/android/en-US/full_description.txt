@@ -1,4 +1,4 @@
-YingXia Player is a 4.16 MB, open-source Android local video player with zero internet permissions and a real AES-256-GCM streaming encrypted video vault.
+YingXia Player is a 4.18 MB, open-source Android local video player with zero internet permissions and a real AES-256-GCM streaming encrypted video vault.
 
 No INTERNET or ACCESS_NETWORK_STATE permissions, no ads, no accounts, and no trackers — everything stays strictly offline on your device.
 
