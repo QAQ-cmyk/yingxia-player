@@ -3,6 +3,8 @@ package cn.yingxia.player
 import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
+import android.widget.SeekBar
+import androidx.core.view.descendants
 import android.view.MotionEvent
 import android.os.SystemClock
 import android.content.res.Configuration
@@ -83,9 +85,16 @@ class VaultLifecycleTest {
             assertFalse(player.state.value.isPlaying)
             player.execute(PlayerCommand.Seek(3500))
             ui.waitForIdle()
+            fun thumb() = ui.runOnIdle {
+                (ui.activity.window.decorView as ViewGroup).descendants.filterIsInstance<SeekBar>().single().progress
+            }
+            val initialThumb = thumb()
             touch(MotionEvent.ACTION_DOWN, 80f, 100f)
             touch(MotionEvent.ACTION_MOVE, 280f, 100f)
+            assertTrue("Vault preview should move before release", thumb() > initialThumb)
+            assertEquals(3500L, player.state.value.positionMs)
             touch(MotionEvent.ACTION_CANCEL, 280f, 100f)
+            assertEquals(initialThumb, thumb())
             assertEquals(3500L, player.state.value.positionMs)
             touch(MotionEvent.ACTION_DOWN, 80f, 100f)
             touch(MotionEvent.ACTION_MOVE, 280f, 100f)

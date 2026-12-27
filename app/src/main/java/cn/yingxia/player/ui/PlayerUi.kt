@@ -179,7 +179,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
         }
     }
     LaunchedEffect(state.video?.id) { preview = null; controls = true; locked = false; activeSegment = 0 }
-    LaunchedEffect(controls, state.isPlaying, sheet, preview, touchExploration, video.id, fullscreen, landscape) {
+    LaunchedEffect(controls, state.isPlaying, sheet, preview != null, touchExploration, video.id, fullscreen, landscape) {
         if (controls && state.isPlaying && sheet == null && preview == null && !touchExploration) { delay(4000); controls = false }
     }
     LaunchedEffect(feedback) { if (feedback != null) { delay(1000); feedback = null } }
@@ -316,10 +316,13 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                         PlayerIcon(Icons.Outlined.SkipNext, stringResource(R.string.player_next), { playRelative(1) }, size = 21)
                     }
                 }
+                // Both the surface gesture and the native bar preview without seeking until UP.
+                val displayedPosition = preview ?: state.positionMs
                 FrameVisibility(
-                    chrome,
+                    chrome || (!shielded && preview != null),
                     Modifier.align(Alignment.BottomCenter),
-                    fadeIn(motionTween(160)) + slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 5 },
+                    if (preview != null) androidx.compose.animation.EnterTransition.None
+                    else fadeIn(motionTween(160)) + slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 5 },
                     fadeOut(motionTween(120)) + slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it / 5 },
                 ) {
                     Row(
@@ -333,7 +336,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                         key(video.id) {
                             AndroidView(factory = { CommitSeekBar(it) }, modifier = Modifier.weight(1f).height(48.dp).testTag("seek-bar"), update = {
                                 it.durationMs = state.durationMs
-                                if (!it.tracking) it.progress = if (state.durationMs > 0) (state.positionMs * it.max / state.durationMs).toInt() else 0
+                                if (!it.tracking) it.progress = if (state.durationMs > 0) (displayedPosition * it.max / state.durationMs).toInt() else 0
                                 it.commit = { target -> vm.command(PlayerCommand.Seek(target)); controls = true }
                                 it.preview = { value -> preview = value }
                             })
@@ -345,7 +348,7 @@ private data class GestureFeedback(val brightness: Boolean, val text: String)
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                listOf(durationText(state.positionMs), durationText(state.durationMs)).joinToString(" / "),
+                                listOf(durationText(displayedPosition), durationText(state.durationMs)).joinToString(" / "),
                                 color = Color.White, fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center,
                             )
                         }

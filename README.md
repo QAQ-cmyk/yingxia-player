@@ -67,11 +67,12 @@ Deep dive: [docs/VAULT_ARCHITECTURE.md](docs/VAULT_ARCHITECTURE.md) · [中文�
 
 ## Playback, Gestures & Local Library Features
 
+- **Live scrubbing (preview)** Drag left or right on the video to preview the time and seek bar together, even when the controls are hidden. Release to seek or cancel to leave playback unchanged.
 - **Portrait and landscape fullscreen (preview)** The bottom fullscreen button follows the video aspect ratio. Use the orientation button at the top to switch without losing your place, including in the vault.
 - **Swipe through the queue (preview)** In portrait fullscreen with multiple clips, swipe up in the center for the next clip or down for the previous one. The edges still control brightness and volume. Zooming in or locking the controls disables clip swipes.
 - **5-step long-press boost + live slide-to-switch**: Choose your preferred default hold speed (`1.5× / 2× / 2.5× / 3× / 4×`) right inside the player speed sheet or Settings — and **slide left or right while holding** to switch boost speeds on the fly with haptic feedback (release to restore; never slows down if already playing faster).
 - **Complete playback toolkit**: 8 remembered speeds (`0.25×`–`3×`), double-tap play/pause, swipe-to-seek preview, fullscreen brightness & volume gestures, pinch-to-zoom, crop black bars, **A–B segment loop**, **timestamped bookmarks with notes** (also inside the vault), **Watch without history**, sleep timer, and accidental-touch guard.
-- **Minimalist 2.0 UI**: Monochrome + Slate Blue palette, 3-tab navigation (`Library / Folders / Space`, auto `NavigationRail` on tablets), guaranteed 2-column vertical-scrolling video grid on portrait phones, cohesive Light/Dark portrait player, floating continue-watching capsule, and floating multi-select action island.
+- **Minimalist 2.0 UI**: Monochrome + Slate Blue palette, 3-tab navigation (`Library / Folders / Space`, auto `NavigationRail` on tablets), two-column portrait grid that switches to a list when space is tight at larger font sizes, cohesive Light/Dark portrait player, floating continue-watching capsule, and floating multi-select action island.
 - **Local-first utilities**: Instant search (with Chinese pinyin initials), verified local folder moves (SHA-256 checked before deleting source), offline SHA-256 duplicate & unreadable file scanner, password-encrypted local backups (`.yxbackup.enc`), and full **English / 简体中文** switching.
 
 ---
